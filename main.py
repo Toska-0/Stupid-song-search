@@ -146,7 +146,7 @@ def _ia_json(url: str):
 
 def find_legal_audio_sync(artist: str, title: str):
     # Only use Internet Archive items with explicit CC/Public Domain metadata.
-    query = 'mediatype:audio AND title:"%s"' % title.replace('"', "\\"")
+    query = 'mediatype:audio AND title:"%s"' % title
     search_url = "https://archive.org/advancedsearch.php?" + urllib.parse.urlencode({
         "q": query, "fl[]": ["identifier", "title", "creator"],
         "rows": 20, "page": 1, "output": "json",
