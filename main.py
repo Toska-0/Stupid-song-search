@@ -10,7 +10,8 @@ from dataclasses import dataclass, field
 
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import CommandStart
-from aiogram.types import Message, CallbackQuery
+from aiogram.types import Message, CallbackQuery, BufferedInputFile
+from difflib import SequenceMatcher
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from dotenv import load_dotenv
 from yandex_music import Client
@@ -115,6 +116,129 @@ def load_playlist_sync(playlist_id: str):
         raise RuntimeError("API Яндекс Музыки ответил, но список треков пустой")
     return SimpleNamespace(title=data.get("title") or "Плейлист Яндекс Музыки"), tracks
 
+
+def parse_track_list(text: str):
+    parsed = []
+    for line in (text or "").splitlines():
+        line = line.strip().lstrip("•*- ").strip()
+        if not line:
+            continue
+        line = re.sub(r"^\\d+[.)]\\s*", "", line)
+        match = re.match(r"^(.+?)\\s+[—–-]\\s+(.+?)$", line)
+        if match:
+            artist, title = match.group(1).strip(), match.group(2).strip()
+            if artist and title:
+                parsed.append((artist, title))
+    return parsed[:50]
+
+
+def _norm(value: str) -> str:
+    value = (value or "").lower().replace("&", " and ")
+    value = re.sub(r"[\\W_]+", " ", value, flags=re.UNICODE)
+    return " ".join(value.split())
+
+
+def _ia_json(url: str):
+    request = urllib.request.Request(url, headers={"User-Agent": "ToskaYandexMusicBot/1.0"})
+    with urllib.request.urlopen(request, timeout=25) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+def find_legal_audio_sync(artist: str, title: str):
+    # Only use Internet Archive items with explicit CC/Public Domain metadata.
+    query = 'mediatype:audio AND title:"%s"' % title.replace('"', "\\\"")
+    search_url = "https://archive.org/advancedsearch.php?" + urllib.parse.urlencode({
+        "q": query, "fl[]": ["identifier", "title", "creator"],
+        "rows": 20, "page": 1, "output": "json",
+    }, doseq=True)
+    docs = (_ia_json(search_url).get("response") or {}).get("docs") or []
+    wanted_title = _norm(title)
+    wanted_artists = [_norm(x) for x in artist.split(",") if _norm(x)]
+    candidates = []
+    for doc in docs:
+        actual_title = _norm(doc.get("title", ""))
+        actual_artist = _norm(doc.get("creator", ""))
+        ts = SequenceMatcher(None, wanted_title, actual_title).ratio()
+        ars = max([SequenceMatcher(None, x, actual_artist).ratio() for x in wanted_artists] or [0])
+        if any(x and x in actual_artist for x in wanted_artists):
+            ars = max(ars, 0.95)
+        if ts >= 0.82 and ars >= 0.55:
+            candidates.append((ts * 0.7 + ars * 0.3, doc))
+    candidates.sort(key=lambda x: x[0], reverse=True)
+
+    for _, doc in candidates[:8]:
+        identifier = doc.get("identifier")
+        if not identifier:
+            continue
+        try:
+            metadata = _ia_json("https://archive.org/metadata/" + urllib.parse.quote(identifier, safe=""))
+            meta = metadata.get("metadata") or {}
+            license_url = str(meta.get("licenseurl") or "").lower()
+            if not ("creativecommons.org/licenses/" in license_url
+                    or "creativecommons.org/publicdomain/" in license_url):
+                continue
+            files = []
+            for item in metadata.get("files") or []:
+                name = str(item.get("name") or "")
+                ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+                size = int(item.get("size") or 0)
+                if ext in {"mp3", "ogg", "m4a", "flac"} and 0 < size <= 48 * 1024 * 1024:
+                    files.append((0 if ext == "mp3" else 1, name))
+            files.sort()
+            for _, name in files:
+                url = "https://archive.org/download/%s/%s" % (
+                    urllib.parse.quote(identifier, safe=""),
+                    urllib.parse.quote(name, safe="/"),
+                )
+                try:
+                    request = urllib.request.Request(url, headers={"User-Agent": "ToskaYandexMusicBot/1.0"})
+                    with urllib.request.urlopen(request, timeout=45) as response:
+                        data = response.read(48 * 1024 * 1024 + 1)
+                    if 0 < len(data) <= 48 * 1024 * 1024:
+                        filename = re.sub(r"[^A-Za-z0-9._-]+", "_", name.rsplit("/", 1)[-1]) or "track.mp3"
+                        return data, filename, license_url
+                except Exception:
+                    log.exception("Archive file download failed")
+        except Exception:
+            log.exception("Archive metadata lookup failed: %s", identifier)
+    return None
+
+
+async def deliver_track_list(message: Message, tracks):
+    status = await message.answer(
+        "🔎 Получил %d трек(ов). Ищу совпадения в источниках с явно указанной "
+        "лицензией Creative Commons / Public Domain…" % len(tracks)
+    )
+    sent, missing = [], []
+    for artist, title in tracks:
+        try:
+            result = await asyncio.to_thread(find_legal_audio_sync, artist, title)
+            if result is None:
+                missing.append("%s — %s" % (artist, title))
+            else:
+                data, filename, license_url = result
+                caption = "%s — %s\\nИсточник: Internet Archive\\nЛицензия: %s" % (
+                    artist, title, license_url
+                )
+                await message.answer_audio(
+                    audio=BufferedInputFile(data, filename=filename),
+                    caption=caption[:1024],
+                )
+                sent.append("%s — %s" % (artist, title))
+        except Exception:
+            log.exception("Track search/send failed: %s — %s", artist, title)
+            missing.append("%s — %s" % (artist, title))
+        await asyncio.sleep(0.35)
+
+    report = ["📦 Поиск завершён. Отправлено: %d из %d." % (len(sent), len(tracks))]
+    if missing:
+        report.append("\\nНе найдено в разрешённых источниках (%d):" % len(missing))
+        report.extend("• " + item for item in missing[:35])
+        if len(missing) > 35:
+            report.append("…и ещё %d" % (len(missing) - 35))
+    await status.edit_text("\\n".join(report))
+
+
 def track_label(track) -> str:
     artists = ", ".join(a.name for a in (getattr(track, "artists", None) or [])) or "Неизвестный исполнитель"
     title = getattr(track, "title", None) or "Без названия"
@@ -144,10 +268,20 @@ async def start(message: Message):
 
 @dp.message(F.text)
 async def playlist_message(message: Message):
-    playlist_id = playlist_id_from_url(message.text or "")
+    text = message.text or ""
+    playlist_id = playlist_id_from_url(text)
     if not playlist_id:
-        await message.answer("Не вижу ссылку на плейлист. Пришли ссылку вида music.yandex.ru/playlists/...")
+        tracks = parse_track_list(text)
+        if tracks:
+            await deliver_track_list(message, tracks)
+        else:
+            await message.answer(
+                "Не распознал список. Формат строк:\\n"
+                "Исполнитель, Исполнитель — Название трека\\n\\n"
+                "Или отправь ссылку на публичный плейлист Яндекс Музыки."
+            )
         return
+
     status = await message.answer("⏳ Загружаю список композиций…")
     try:
         playlist, tracks = await asyncio.to_thread(load_playlist_sync, playlist_id)
@@ -158,7 +292,7 @@ async def playlist_message(message: Message):
         title = getattr(playlist, "title", None) or "Плейлист Яндекс Музыки"
         sessions[message.from_user.id] = PlaylistSession(tracks=tracks, title=title)
         await status.edit_text(
-            f"🎵 <b>{title}</b>\nКомпозиции: {len(tracks)}\nВыбери треки кнопками ниже:",
+            f"🎵 <b>{title}</b>\\nКомпозиции: {len(tracks)}\\nВыбери треки кнопками ниже:",
             reply_markup=make_keyboard(message.from_user.id),
             parse_mode="HTML",
         )
@@ -204,16 +338,19 @@ async def select_tracks(call: CallbackQuery):
 async def selected_tracks(call: CallbackQuery):
     session = sessions.get(call.from_user.id)
     if not session:
-        await call.answer("Сессия устарела.", show_alert=True)
+        await call.answer("Сессия устарела. Отправь ссылку ещё раз.", show_alert=True)
         return
     if not session.selected:
         await call.answer("Сначала выбери хотя бы один трек.", show_alert=True)
         return
-    chosen = [track_label(session.tracks[i]) for i in sorted(session.selected)]
-    text = "Выбрано композиций: " + str(len(chosen)) + "\n\n" + "\n".join(f"• {name}" for name in chosen[:50])
-    text += "\n\nСписок выбранных треков готов. Для отправки MP3 потребуется отдельный разрешённый источник аудиофайлов. Бот не обходит DRM и ограничения подписки Яндекс Музыки."
-    await call.message.answer(text)
-    await call.answer("Список выбранных треков готов")
+    chosen = []
+    for i in sorted(session.selected):
+        track = session.tracks[i]
+        artists = ", ".join(a.name for a in (getattr(track, "artists", None) or [])) or "Неизвестный исполнитель"
+        title = getattr(track, "title", None) or "Без названия"
+        chosen.append((artists, title))
+    await call.answer("Начинаю поиск аудио")
+    await deliver_track_list(call.message, chosen)
 
 async def main():
     log.info("Bot started; polling")
