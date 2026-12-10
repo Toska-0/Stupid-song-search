@@ -273,12 +273,20 @@ async def receive_track_list(message: Message):
             except Exception:
                 pass
     report = [f"Готово. Отправлено MP3: {sent} из {len(tracks)}."]
+    await status.edit_text(report[0])
     if failed:
-        report.append(f"\nНе отправлено: {len(failed)}. Причины по каждому треку:")
-        report.extend(failed[:15])
-        if len(failed) > 15:
-            report.append(f"…и ещё {len(failed) - 15}. Полный список причин сохранён в логах.")
-    await status.edit_text("\n".join(report)[:4000])
+        log.warning("Failed tracks (%s):\\n%s", len(failed), "\\n".join(failed))
+        header = f"Не отправлено: {len(failed)}. Причина по каждому треку:"
+        chunk = header
+        for item in failed:
+            part = "\\n\\n" + item
+            if len(chunk) + len(part) > 3500:
+                await message.answer(chunk)
+                chunk = item
+            else:
+                chunk += part
+        if chunk:
+            await message.answer(chunk)
 
 
 async def health(request: web.Request):
