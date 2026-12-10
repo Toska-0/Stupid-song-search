@@ -4,6 +4,7 @@ import os
 import re
 import json
 import urllib.request
+import urllib.parse
 from types import SimpleNamespace
 from dataclasses import dataclass, field
 
@@ -39,36 +40,68 @@ class PlaylistSession:
 sessions: dict[int, PlaylistSession] = {}
 
 def playlist_id_from_url(value: str) -> str | None:
-    match = re.search(r"music\.yandex\.(?:ru|com|by|kz|uz)/playlists/([a-zA-Z0-9_-]+)", value)
+    user_match = re.search(r"music\\.yandex\\.(?:ru|com|by|kz|uz)/users/([^/?#]+)/playlists/(\\d+)", value)
+    if user_match:
+        return "users/%s/playlists/%s" % (user_match.group(1), user_match.group(2))
+    match = re.search(r"music\\.yandex\\.(?:ru|com|by|kz|uz)/playlists/((?:lk\\.)?[0-9a-fA-F-]{36})", value)
     return match.group(1) if match else None
-
 def load_playlist_sync(playlist_id: str):
-    errors = []
-    # Public share UUID endpoint in the current Yandex Music API.
-    for host in ("https://api.music.yandex.ru", "https://api.music.yandex.net"):
-        url = f"{host}/playlist/{playlist_id}?richTracks=true"
-        request = urllib.request.Request(url, headers={
-            "User-Agent": "Mozilla/5.0",
-            "Accept": "application/json",
-            "x-yandex-music-without-invocation-info": "1",
-        })
-        try:
-            with urllib.request.urlopen(request, timeout=25) as response:
-                payload = json.loads(response.read().decode("utf-8"))
-            data = payload.get("result", payload)
-            tracks = []
-            for item in data.get("tracks") or []:
-                raw = item.get("track", item) if isinstance(item, dict) else {}
-                artists = [SimpleNamespace(name=x.get("name", "Неизвестный исполнитель"))
-                           for x in raw.get("artists", []) if isinstance(x, dict)]
-                tracks.append(SimpleNamespace(title=raw.get("title", "Без названия"),
-                                               artists=artists, id=raw.get("id")))
-            if tracks:
-                return SimpleNamespace(title=data.get("title") or "Плейлист Яндекс Музыки"), tracks
-            errors.append(f"{host}: empty track list")
-        except Exception as exc:
-            errors.append(f"{host}: {type(exc).__name__}: {exc}")
-    raise RuntimeError("Yandex public playlist API failed: " + " | ".join(errors))
+    # Same working API flow as music_playlists.plugin.
+    headers = {
+        "User-Agent": "Yandex-Music-API",
+        "X-Yandex-Music-Client": "YandexMusicAndroid/24023621",
+        "Accept-Language": "ru,en;q=0.8",
+    }
+    url = ("https://api.music.yandex.net/" + playlist_id if playlist_id.startswith("users/")
+           else "https://api.music.yandex.net/playlist/" + playlist_id)
+
+    def request_json(request_url, data=None):
+        request = urllib.request.Request(request_url, headers=headers, data=data)
+        with urllib.request.urlopen(request, timeout=25) as response:
+            return json.loads(response.read().decode("utf-8"))
+
+    payload = request_json(url)
+    if payload.get("error"):
+        raise RuntimeError("Yandex API: " + str(payload["error"]))
+    data = payload.get("result")
+    if not isinstance(data, dict):
+        raise RuntimeError("Yandex API вернул неожиданный ответ: отсутствует result")
+
+    items = data.get("tracks") or []
+    by_id, missing = {}, []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        raw = item.get("track")
+        track_id = str(item.get("id") or (raw or {}).get("id") or "")
+        if raw:
+            by_id[track_id] = raw
+        elif track_id:
+            album_id = item.get("albumId")
+            missing.append(track_id + (":" + str(album_id) if album_id else ""))
+
+    for offset in range(0, len(missing), 100):
+        chunk = missing[offset:offset + 100]
+        body = urllib.parse.urlencode({"track-ids": ",".join(chunk)}).encode()
+        extra = request_json("https://api.music.yandex.net/tracks", data=body)
+        for raw in extra.get("result") or []:
+            by_id[str(raw.get("id"))] = raw
+
+    tracks = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        track_id = str(item.get("id") or (item.get("track") or {}).get("id") or "")
+        raw = by_id.get(track_id)
+        if not raw:
+            continue
+        artists = [SimpleNamespace(name=x.get("name", "Неизвестный исполнитель"))
+                   for x in raw.get("artists", []) if isinstance(x, dict)]
+        tracks.append(SimpleNamespace(title=raw.get("title", "Без названия"),
+                                      artists=artists, id=raw.get("id")))
+    if not tracks:
+        raise RuntimeError("API Яндекс Музыки ответил, но список треков пустой")
+    return SimpleNamespace(title=data.get("title") or "Плейлист Яндекс Музыки"), tracks
 
 def track_label(track) -> str:
     artists = ", ".join(a.name for a in (getattr(track, "artists", None) or [])) or "Неизвестный исполнитель"
@@ -119,7 +152,7 @@ async def playlist_message(message: Message):
         )
     except Exception as exc:
         log.exception("Playlist loading failed")
-        await status.edit_text(f"Не удалось прочитать плейлист: {type(exc).__name__}. Проверь, что плейлист доступен.")
+        await status.edit_text(f"Не удалось прочитать плейлист: {type(exc).__name__}: {str(exc)[:700]}")
 
 @dp.callback_query(F.data.startswith("toggle:"))
 async def toggle_track(call: CallbackQuery):
