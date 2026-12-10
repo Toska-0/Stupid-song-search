@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -10,11 +11,16 @@ from difflib import SequenceMatcher
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import CommandStart, Command
 from aiogram.types import Message, BufferedInputFile
+from aiohttp import web
+from aiogram.webhook.aiohttp_server import SimpleRequestHandler
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 MAX_TRACKS = 30
 MAX_AUDIO_SIZE = 48 * 1024 * 1024
 SEARCH_TIMEOUT = 20
+WEBHOOK_PATH = "/telegram/webhook"
+RENDER_EXTERNAL_URL = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
+WEBHOOK_SECRET = hashlib.sha256(BOT_TOKEN.encode("utf-8")).hexdigest()
 
 logging.basicConfig(
     level=logging.INFO,
@@ -221,10 +227,47 @@ async def receive_track_list(message: Message):
     await status.edit_text("\n".join(report))
 
 
-async def main():
-    log.info("Track-list bot started")
-    await dp.start_polling(bot)
+async def health(request: web.Request):
+    return web.json_response({"status": "ok"})
+
+
+async def on_startup(app: web.Application):
+    if not RENDER_EXTERNAL_URL:
+        raise RuntimeError(
+            "RENDER_EXTERNAL_URL is missing. Deploy this app as a Render Web Service."
+        )
+    webhook_url = RENDER_EXTERNAL_URL + WEBHOOK_PATH
+    await bot.set_webhook(
+        url=webhook_url,
+        secret_token=WEBHOOK_SECRET,
+        allowed_updates=dp.resolve_used_update_types(),
+    )
+    log.info("Webhook configured: %s", webhook_url)
+
+
+async def on_cleanup(app: web.Application):
+    await bot.session.close()
+
+
+def create_app() -> web.Application:
+    app = web.Application()
+    app.router.add_get("/", health)
+    SimpleRequestHandler(
+        dispatcher=dp,
+        bot=bot,
+        secret_token=WEBHOOK_SECRET,
+        handle_in_background=True,
+    ).register(app, path=WEBHOOK_PATH)
+    app.on_startup.append(on_startup)
+    app.on_cleanup.append(on_cleanup)
+    return app
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    logging.getLogger("aiohttp.access").setLevel(logging.WARNING)
+    log.info("Starting Telegram bot webhook server")
+    web.run_app(
+        create_app(),
+        host="0.0.0.0",
+        port=int(os.getenv("PORT", "10000")),
+    )
