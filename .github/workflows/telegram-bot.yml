@@ -51,9 +51,6 @@ jobs:
           YANDEX_MUSIC_TOKEN: ${{ secrets.YANDEX_MUSIC_TOKEN }}
           PYTHONUNBUFFERED: "1"
         run: |
-          # Restart after an unexpected process exit while this runner is alive.
-          while true; do
-            echo "Starting Telegram bot..."
-            python -u main.py || echo "Bot stopped with exit code $?. Retrying in 10 seconds."
-            sleep 10
-          done
+          # Keep the bot online for at most 5h45m; GitHub stops the job after 5h50m.
+          # The next scheduled run starts it again at the next 6-hour slot.
+          timeout --signal=TERM --kill-after=30s 345m python -u main.py
