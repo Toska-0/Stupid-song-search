@@ -15,7 +15,7 @@ from aiohttp import web
 from aiogram.webhook.aiohttp_server import SimpleRequestHandler
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
-MAX_TRACKS = 30
+MAX_TRACKS = 300
 MAX_AUDIO_SIZE = 48 * 1024 * 1024
 SEARCH_TIMEOUT = 20
 WEBHOOK_PATH = "/telegram/webhook"
