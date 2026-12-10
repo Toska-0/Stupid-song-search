@@ -2,6 +2,9 @@ import asyncio
 import logging
 import os
 import re
+import json
+import urllib.request
+from types import SimpleNamespace
 from dataclasses import dataclass, field
 
 from aiogram import Bot, Dispatcher, F
@@ -40,10 +43,32 @@ def playlist_id_from_url(value: str) -> str | None:
     return match.group(1) if match else None
 
 def load_playlist_sync(playlist_id: str):
-    client = Client(YM_TOKEN or None).init()
-    playlist = client.playlist(playlist_id)
-    tracks = getattr(playlist, "tracks", None) or []
-    return playlist, [item.track if getattr(item, "track", None) else item for item in tracks]
+    errors = []
+    # Public share UUID endpoint in the current Yandex Music API.
+    for host in ("https://api.music.yandex.ru", "https://api.music.yandex.net"):
+        url = f"{host}/playlist/{playlist_id}?richTracks=true"
+        request = urllib.request.Request(url, headers={
+            "User-Agent": "Mozilla/5.0",
+            "Accept": "application/json",
+            "x-yandex-music-without-invocation-info": "1",
+        })
+        try:
+            with urllib.request.urlopen(request, timeout=25) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+            data = payload.get("result", payload)
+            tracks = []
+            for item in data.get("tracks") or []:
+                raw = item.get("track", item) if isinstance(item, dict) else {}
+                artists = [SimpleNamespace(name=x.get("name", "Неизвестный исполнитель"))
+                           for x in raw.get("artists", []) if isinstance(x, dict)]
+                tracks.append(SimpleNamespace(title=raw.get("title", "Без названия"),
+                                               artists=artists, id=raw.get("id")))
+            if tracks:
+                return SimpleNamespace(title=data.get("title") or "Плейлист Яндекс Музыки"), tracks
+            errors.append(f"{host}: empty track list")
+        except Exception as exc:
+            errors.append(f"{host}: {type(exc).__name__}: {exc}")
+    raise RuntimeError("Yandex public playlist API failed: " + " | ".join(errors))
 
 def track_label(track) -> str:
     artists = ", ".join(a.name for a in (getattr(track, "artists", None) or [])) or "Неизвестный исполнитель"
