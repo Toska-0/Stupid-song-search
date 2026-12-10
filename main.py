@@ -53,10 +53,14 @@ def settings_keyboard(user_id: int) -> InlineKeyboardMarkup:
         rows.append([InlineKeyboardButton(text=f"{mark} {label}", callback_data=f"src:{key}")])
     rows.append([InlineKeyboardButton(text="➕ Добавить свой источник", callback_data="src:add")])
     for index, source in enumerate(CUSTOM_SOURCES.get(user_id, [])):
-        rows.append([InlineKeyboardButton(
-            text=f"🗑 Удалить: {source['name'][:30]}",
-            callback_data=f"src:del:{index}"
-        )])
+        mark = "🟢" if source.get("enabled", True) else "⚪"
+        rows.append([
+            InlineKeyboardButton(
+                text=f"{mark} {source['name'][:24]}",
+                callback_data=f"src:custom:{index}"
+            ),
+            InlineKeyboardButton(text="🗑", callback_data=f"src:del:{index}")
+        ])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -260,6 +264,8 @@ def find_candidates(artist: str, title: str, user_id: int) -> tuple[list[dict], 
             log.exception("Search source failed: %s — %s", artist, title)
             reasons.append("Источник временно недоступен")
     for source in CUSTOM_SOURCES.get(user_id, []):
+        if not source.get("enabled", True):
+            continue
         try:
             candidates, reason = search_custom_source(source, artist, title)
             all_candidates.extend(candidates)
@@ -421,6 +427,20 @@ async def source_settings_callback(callback: CallbackQuery):
             parse_mode=ParseMode.HTML
         )
         return
+    if len(data) == 3 and data[1] == "custom":
+        try:
+            index = int(data[2])
+            sources = CUSTOM_SOURCES.get(user_id, [])
+            if 0 <= index < len(sources):
+                sources[index]["enabled"] = not sources[index].get("enabled", True)
+                await callback.message.edit_text(
+                    settings_text(user_id), reply_markup=settings_keyboard(user_id),
+                    parse_mode=ParseMode.HTML
+                )
+                await callback.answer("Настройка сохранена")
+                return
+        except (ValueError, IndexError):
+            pass
     if len(data) == 3 and data[1] == "del":
         try:
             index = int(data[2])
@@ -463,7 +483,7 @@ async def receive_track_list(message: Message):
         if len(sources) >= 5:
             await message.answer("Можно добавить не более 5 собственных источников.")
             return
-        sources.append({"name": name, "url": url})
+        sources.append({"name": name, "url": url, "enabled": True})
         await message.answer(
             f"Источник <b>{html.escape(name)}</b> добавлен.\n"
             "Его можно включать в поиск сразу; управление — команда /settings.",
