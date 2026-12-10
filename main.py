@@ -330,7 +330,7 @@ async def receive_track_list(message: Message):
     state_id = secrets.token_hex(4)
     state = {
         "id": state_id, "total": len(tracks), "items": found_items,
-        "selected": set(range(len(found_items))), "page": 0, "missing": missing,
+        "selected": {item["index"] for item in found_items}, "page": 0, "missing": missing,
         "downloading": False
     }
     PENDING[selection_key(message, message.from_user.id)] = state
