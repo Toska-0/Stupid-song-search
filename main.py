@@ -91,6 +91,12 @@ def download_mp3(url: str, source: str, title: str) -> tuple[bytes, str, str]:
     # All selected provider endpoints explicitly request/return MP3.
     if "text/html" in content_type or data[:15].lstrip().lower().startswith((b"<!doctype html", b"<html")):
         raise ValueError("Вместо аудио источник вернул HTML-страницу")
+    has_mp3_header = data[:3] == b"ID3" or any(
+        data[pos] == 0xFF and (data[pos + 1] & 0xE0) == 0xE0
+        for pos in range(min(len(data) - 1, 4096))
+    )
+    if not has_mp3_header:
+        raise ValueError("Скачанный файл не похож на MP3")
     filename = re.sub(r"[^A-Za-z0-9._-]+", "_", title).strip("._") or "track"
     if not filename.lower().endswith(".mp3"):
         filename += ".mp3"
