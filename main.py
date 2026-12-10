@@ -40,24 +40,20 @@ class PlaylistSession:
 sessions: dict[int, PlaylistSession] = {}
 
 def playlist_id_from_url(value: str) -> str | None:
-    # Parse URL path independently from query parameters and Telegram preview text.
     from urllib.parse import urlparse, unquote
     candidate = (value or "").strip()
-    match = re.search(r"https?://[^\\s<>]+", candidate)
+    match = re.search(r"https?://[^\s<>]+", candidate)
     if match:
         candidate = match.group(0).rstrip(").,!?]}")
     parsed = urlparse(candidate if "://" in candidate else "https://" + candidate)
     host = (parsed.hostname or "").lower()
-    if not (host == "music.yandex.ru" or host.endswith(".music.yandex.ru")
-            or host == "music.yandex.com" or host.endswith(".music.yandex.com")
-            or host == "music.yandex.by" or host == "music.yandex.kz"
-            or host == "music.yandex.uz"):
+    if host not in {"music.yandex.ru", "music.yandex.com", "music.yandex.by", "music.yandex.kz", "music.yandex.uz"}:
         return None
     path = unquote(parsed.path).strip("/")
-    old = re.fullmatch(r"users/([^/]+)/playlists/(\\d+)", path)
+    old = re.fullmatch(r"users/([^/]+)/playlists/(\d+)", path)
     if old:
         return "users/%s/playlists/%s" % (old.group(1), old.group(2))
-    new = re.fullmatch(r"playlists/((?:lk\\.)?[0-9a-fA-F-]{36})", path)
+    new = re.fullmatch(r"playlists/((?:lk\.)?[0-9a-fA-F-]{36})", path)
     if new:
         return new.group(1)
     return None
