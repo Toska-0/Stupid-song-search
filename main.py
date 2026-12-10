@@ -327,6 +327,25 @@ async def receive_track_list(message: Message):
                 await status.edit_text(f"🔎 Проверено {index + 1}/{len(tracks)}. Совпадений: {len(found_items)}.")
             except Exception:
                 pass
+    if not found_items:
+        # No matches means there is nothing to select or download.
+        PENDING.pop(selection_key(message, message.from_user.id), None)
+        lines = [
+            f"🔎 Поиск завершён: найдено 0 из {len(tracks)} треков.",
+            "",
+            "<b>Ничего не найдено.</b>",
+            "Попробуй изменить написание исполнителя или названия."
+        ]
+        for i, artist, title, reason in missing[:12]:
+            lines.append(
+                f"\\n{i + 1}. {html.escape(artist)} — {html.escape(title)}"
+                f"\\n<blockquote>«{html.escape(reason)}»</blockquote>"
+            )
+        if len(missing) > 12:
+            lines.append(f"\\n…и ещё {len(missing) - 12} треков без совпадений.")
+        await status.edit_text("\\n".join(lines), parse_mode=ParseMode.HTML)
+        return
+
     state_id = secrets.token_hex(4)
     state = {
         "id": state_id, "total": len(tracks), "items": found_items,
@@ -337,15 +356,15 @@ async def receive_track_list(message: Message):
     text, markup = render_selection(state)
     if missing:
         # Compact failure reasons; keep the long per-track detail out of the main selection screen.
-        preview = "\n".join(
+        preview = "\\n".join(
             f"• {i + 1}. {html.escape(a)} — {html.escape(t)} <blockquote>«{html.escape(reason)}»</blockquote>"
             for i, a, t, reason in missing[:8]
         )
         if len(missing) > 8:
-            preview += f"\n…и ещё {len(missing) - 8} без совпадений."
-        text += f"\n\n<b>Не найдено: {len(missing)}</b>"
+            preview += f"\\n…и ещё {len(missing) - 8} без совпадений."
+        text += f"\\n\\n<b>Не найдено: {len(missing)}</b>"
         if preview:
-            text += "\n" + preview
+            text += "\\n" + preview
     try:
         await status.edit_text(text, reply_markup=markup, parse_mode=ParseMode.HTML)
     except Exception:
