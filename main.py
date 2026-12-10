@@ -26,7 +26,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 log = logging.getLogger("ymbot")
 
 if not BOT_TOKEN:
-    raise RuntimeError("BOT_TOKEN is missing. Add it in Railway Variables.")
+    raise RuntimeError("BOT_TOKEN is missing. Add it to GitHub repository Secrets as BOT_TOKEN.")
 
 bot = Bot(BOT_TOKEN)
 dp = Dispatcher()
