@@ -36,7 +36,48 @@ bot = Bot(BOT_TOKEN)
 dp = Dispatcher()
 # Search selections are kept per chat/user while this Render instance is running.
 PENDING: dict[tuple[int, int], dict] = {}
+USER_SETTINGS: dict[int, dict] = {}
+CUSTOM_SOURCES: dict[int, list[dict]] = {}
+ADD_SOURCE_WAIT: set[int] = set()
 PAGE_SIZE = 8
+
+BUILTIN_SOURCES = {
+    "freetouse": ("Free To Use", search_freetouse if "search_freetouse" in globals() else None),
+    "jamendo": ("Jamendo", None),
+    "archive": ("Internet Archive", None),
+}
+
+
+def user_settings(user_id: int) -> dict:
+    return USER_SETTINGS.setdefault(user_id, {"freetouse": True, "jamendo": True, "archive": True})
+
+
+def settings_keyboard(user_id: int) -> InlineKeyboardMarkup:
+    settings = user_settings(user_id)
+    rows = []
+    for key, label in (("freetouse", "Free To Use"), ("jamendo", "Jamendo"), ("archive", "Internet Archive")):
+        mark = "🟢" if settings.get(key, True) else "⚪"
+        rows.append([InlineKeyboardButton(text=f"{mark} {label}", callback_data=f"src:{key}")])
+    rows.append([InlineKeyboardButton(text="➕ Добавить свой источник", callback_data="src:add")])
+    for index, source in enumerate(CUSTOM_SOURCES.get(user_id, [])):
+        rows.append([InlineKeyboardButton(
+            text=f"🗑 Удалить: {source['name'][:30]}",
+            callback_data=f"src:del:{index}"
+        )])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def settings_text(user_id: int) -> str:
+    settings = user_settings(user_id)
+    enabled = sum(bool(settings.get(key, True)) for key in ("freetouse", "jamendo", "archive"))
+    custom_count = len(CUSTOM_SOURCES.get(user_id, []))
+    return (
+        "<b>⚙️ Настройки поиска</b>\\n"
+        f"Встроенные источники включены: {enabled}/3\\n"
+        f"Собственных источников: {custom_count}\\n\\n"
+        "Нажми на источник, чтобы включить или выключить его. "
+        "Собственные источники должны отдавать JSON со списком треков."
+    )
 
 
 def parse_track_list(text: str) -> list[tuple[str, str]]:
@@ -171,18 +212,69 @@ def search_archive(artist: str, title: str) -> tuple[list[dict], str | None]:
     return found, None if found else "Нет MP3 с разрешённой лицензией"
 
 
-def find_candidates(artist: str, title: str) -> tuple[list[dict], str]:
+def search_custom_source(source: dict, artist: str, title: str) -> tuple[list[dict], str | None]:
+    query = urllib.parse.quote(f"{artist} {title}")
+    url = source["url"].replace("{query}", query).replace(
+        "{artist}", urllib.parse.quote(artist)
+    ).replace("{title}", urllib.parse.quote(title))
+    if not url.startswith("https://"):
+        return [], "Нужен HTTPS URL"
+    parsed = urllib.parse.urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if not host or host in {"localhost", "127.0.0.1", "::1"} or host.endswith(".local"):
+        return [], "Недопустимый адрес источника"
+    payload = request_json(url)
+    if isinstance(payload, list):
+        records = payload
+    elif isinstance(payload, dict):
+        records = payload.get("results") or payload.get("data") or payload.get("tracks") or []
+    else:
+        records = []
+    found = []
+    for record in records[:30]:
+        if not isinstance(record, dict):
+            continue
+        found_artist = str(record.get("artist") or record.get("artist_name") or "")
+        found_title = str(record.get("title") or record.get("name") or "")
+        audio_url = str(record.get("url") or record.get("audio_url") or record.get("download_url") or "")
+        ok, score = candidate_ok(artist, title, found_artist, found_title)
+        if ok and audio_url.startswith("https://"):
+            found.append({
+                "artist": found_artist, "title": found_title, "source": source["name"],
+                "score": score, "url": audio_url, "kind": "url"
+            })
+    return found, None if found else "Нет точного совпадения"
+
+
+def find_candidates(artist: str, title: str, user_id: int) -> tuple[list[dict], str]:
     all_candidates = []
     reasons = []
-    for searcher in (search_freetouse, search_jamendo, search_archive):
+    settings = user_settings(user_id)
+    searchers = []
+    if settings.get("freetouse", True):
+        searchers.append(search_freetouse)
+    if settings.get("jamendo", True):
+        searchers.append(search_jamendo)
+    if settings.get("archive", True):
+        searchers.append(search_archive)
+    for searcher in searchers:
         try:
             candidates, reason = searcher(artist, title)
             all_candidates.extend(candidates)
             if reason:
                 reasons.append(reason)
-        except Exception as exc:
+        except Exception:
             log.exception("Search source failed: %s — %s", artist, title)
             reasons.append("Источник временно недоступен")
+    for source in CUSTOM_SOURCES.get(user_id, []):
+        try:
+            candidates, reason = search_custom_source(source, artist, title)
+            all_candidates.extend(candidates)
+            if reason:
+                reasons.append(reason)
+        except Exception:
+            log.exception("Custom source failed: %s", source.get("name"))
+            reasons.append("Собственный источник недоступен")
     # Keep one best, strict match per requested track; deduplicate same source/url.
     unique = {}
     for item in all_candidates:
@@ -295,8 +387,62 @@ async def update_selection_message(callback: CallbackQuery, state: dict):
 async def start(message: Message):
     await message.answer(
         "Привет! Отправь список текстом: Исполнитель — Название. До 300 треков.\n"
-        "Сначала покажу найденные совпадения — ты отметишь нужные и нажмёшь «Скачать выбранное»."
+        "Сначала покажу найденные совпадения — ты отметишь нужные и нажмёшь «Скачать выбранное».\\n"
+        "Настройки источников: /settings"
     )
+
+
+@dp.message(Command("settings"))
+async def settings_command(message: Message):
+    await message.answer(
+        settings_text(message.from_user.id),
+        reply_markup=settings_keyboard(message.from_user.id),
+        parse_mode=ParseMode.HTML
+    )
+
+
+@dp.callback_query(F.data.startswith("src:"))
+async def source_settings_callback(callback: CallbackQuery):
+    user_id = callback.from_user.id
+    data = callback.data.split(":")
+    if len(data) == 2 and data[1] in {"freetouse", "jamendo", "archive"}:
+        settings = user_settings(user_id)
+        settings[data[1]] = not settings.get(data[1], True)
+        await callback.message.edit_text(
+            settings_text(user_id), reply_markup=settings_keyboard(user_id),
+            parse_mode=ParseMode.HTML
+        )
+        await callback.answer("Настройка сохранена")
+        return
+    if len(data) == 2 and data[1] == "add":
+        ADD_SOURCE_WAIT.add(user_id)
+        await callback.answer()
+        await callback.message.answer(
+            "Отправь источник одной строкой в формате:\\n"
+            "<code>Название | https://example.com/search?q={query}</code>\\n\\n"
+            "Поддерживаются плейсхолдеры <code>{query}</code>, <code>{artist}</code>, "
+            "<code>{title}</code>. Источник должен возвращать JSON: массив или объект "
+            "с массивом <code>results</code>, <code>data</code> либо <code>tracks</code>. "
+            "У каждого трека нужны поля <code>artist</code>, <code>title</code>, <code>url</code> "
+            "(URL аудио должен быть HTTPS).",
+            parse_mode=ParseMode.HTML
+        )
+        return
+    if len(data) == 3 and data[1] == "del":
+        try:
+            index = int(data[2])
+            sources = CUSTOM_SOURCES.get(user_id, [])
+            if 0 <= index < len(sources):
+                removed = sources.pop(index)
+                await callback.message.edit_text(
+                    settings_text(user_id), reply_markup=settings_keyboard(user_id),
+                    parse_mode=ParseMode.HTML
+                )
+                await callback.answer(f"Удалён: {removed['name'][:40]}")
+                return
+        except (ValueError, IndexError):
+            pass
+    await callback.answer("Неизвестная настройка", show_alert=True)
 
 
 @dp.message(Command("help"))
@@ -306,6 +452,33 @@ async def help_command(message: Message):
 
 @dp.message(F.text)
 async def receive_track_list(message: Message):
+    user_id = message.from_user.id
+    if user_id in ADD_SOURCE_WAIT:
+        ADD_SOURCE_WAIT.discard(user_id)
+        parts = (message.text or "").split("|", 1)
+        if len(parts) != 2 or not parts[0].strip() or not parts[1].strip():
+            await message.answer("Не понял формат. Отправь: Название | https://адрес/search?q={query}")
+            return
+        name, url = parts[0].strip()[:50], parts[1].strip()
+        if not url.startswith("https://") or not urllib.parse.urlparse(url).hostname:
+            await message.answer("Источник должен иметь корректный HTTPS-адрес.")
+            return
+        if not any(token in url for token in ("{query}", "{artist}", "{title}")):
+            await message.answer("Добавь в URL хотя бы один параметр: {query}, {artist} или {title}.")
+            return
+        sources = CUSTOM_SOURCES.setdefault(user_id, [])
+        if len(sources) >= 5:
+            await message.answer("Можно добавить не более 5 собственных источников.")
+            return
+        sources.append({"name": name, "url": url})
+        await message.answer(
+            f"Источник <b>{html.escape(name)}</b> добавлен.\\n"
+            "Его можно включать в поиск сразу; управление — команда /settings.",
+            parse_mode=ParseMode.HTML,
+            reply_markup=settings_keyboard(user_id)
+        )
+        return
+
     tracks = parse_track_list(message.text or "")
     if not tracks:
         await message.answer("Не распознал список. Формат: Исполнитель — Название трека")
@@ -314,7 +487,7 @@ async def receive_track_list(message: Message):
     found_items = []
     missing = []
     for index, (artist, title) in enumerate(tracks):
-        candidates, reason = await asyncio.to_thread(find_candidates, artist, title)
+        candidates, reason = await asyncio.to_thread(find_candidates, artist, title, message.from_user.id)
         if candidates:
             found_items.append({
                 "index": index, "requested_artist": artist, "requested_title": title,
