@@ -69,11 +69,12 @@ def settings_text(user_id: int) -> str:
     enabled = sum(bool(settings.get(key, True)) for key in ("freetouse", "jamendo", "archive"))
     custom_count = len(CUSTOM_SOURCES.get(user_id, []))
     return (
-        "<b>⚙️ Настройки поиска</b>\n"
-        f"Встроенные источники включены: {enabled}/3\n"
-        f"Собственных источников: {custom_count}\n\n"
-        "Нажми на источник, чтобы включить или выключить его. "
-        "Собственные источники должны отдавать JSON со списком треков."
+        "⚙️ <b>НАСТРОЙКИ ПОИСКА</b>\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        f"Встроенные источники: <b>{enabled}/3 включено</b>\n"
+        f"Собственные источники: <b>{custom_count}/5</b>\n\n"
+        "<i>Нажми на название источника, чтобы изменить его состояние.</i>\n"
+        "<i>Кнопка 🗑 удаляет собственный источник.</i>"
     )
 
 
@@ -337,8 +338,12 @@ def render_selection(state: dict) -> tuple[str, InlineKeyboardMarkup]:
     chunk = items[start:start + PAGE_SIZE]
     selected = state["selected"]
     lines = [
-        f"🔎 Поиск завершён: найдено {len(items)} из {state['total']} треков.",
-        f"Выбрано: {len(selected)} · Страница {page + 1}/{pages}",
+        "🎧 <b>РЕЗУЛЬТАТЫ ПОИСКА</b>",
+        "━━━━━━━━━━━━━━━━━━",
+        f"Найдено: <b>{len(items)} из {state['total']}</b>",
+        f"Выбрано: <b>{len(selected)}</b> · Страница <b>{page + 1}/{pages}</b>",
+        "",
+        "<i>Нажми на трек, чтобы изменить выбор.</i>",
         ""
     ]
     keyboard = []
@@ -352,7 +357,7 @@ def render_selection(state: dict) -> tuple[str, InlineKeyboardMarkup]:
         found_title = html.escape(item["candidate"]["title"])
         source = html.escape(item["candidate"]["source"])
         lines.append(f"{mark} <b>{original + 1}. {artist} — {title}</b>")
-        lines.append(f"<blockquote>Найдено: {found_artist} — {found_title} · {source}</blockquote>")
+        lines.append(f"<blockquote>Совпадение: {found_artist} — {found_title}\nИсточник: {source}</blockquote>")
         keyboard.append([InlineKeyboardButton(
             text=f"{mark} {original + 1}. {item['requested_title'][:32]}",
             callback_data=f"tog:{state['id']}:{original}"
@@ -385,9 +390,15 @@ async def update_selection_message(callback: CallbackQuery, state: dict):
 @dp.message(CommandStart())
 async def start(message: Message):
     await message.answer(
-        "Привет! Отправь список текстом: Исполнитель — Название. До 300 треков.\n"
-        "Сначала покажу найденные совпадения — ты отметишь нужные и нажмёшь «Скачать выбранное».\n"
-        "Настройки источников: /settings"
+        "🎵 <b>МУЗЫКАЛЬНЫЙ ПОИСК</b>\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        "Пришли список композиций — я найду доступные MP3 и покажу результаты для выбора.\n\n"
+        "<b>Формат одной строки:</b>\n"
+        "<blockquote><code>Исполнитель — Название трека</code></blockquote>"
+        "<b>Лимит:</b> до 300 композиций.\n\n"
+        "⚙️ Источники поиска: /settings\n"
+        "ℹ️ Помощь: /help",
+        parse_mode=ParseMode.HTML
     )
 
 
@@ -417,13 +428,14 @@ async def source_settings_callback(callback: CallbackQuery):
         ADD_SOURCE_WAIT.add(user_id)
         await callback.answer()
         await callback.message.answer(
-            "Отправь источник одной строкой в формате:\n"
-            "<code>Название | https://example.com/search?q={query}</code>\n\n"
-            "Поддерживаются плейсхолдеры <code>{query}</code>, <code>{artist}</code>, "
-            "<code>{title}</code>. Источник должен возвращать JSON: массив или объект "
-            "с массивом <code>results</code>, <code>data</code> либо <code>tracks</code>. "
-            "У каждого трека нужны поля <code>artist</code>, <code>title</code>, <code>url</code> "
-            "(URL аудио должен быть HTTPS).",
+            "➕ <b>ДОБАВЛЕНИЕ ИСТОЧНИКА</b>\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "Отправь название и URL одной строкой:\n"
+            "<blockquote><code>Название | https://example.com/search?q={query}</code></blockquote>"
+            "<b>Параметры запроса:</b> <code>{query}</code>, <code>{artist}</code>, <code>{title}</code>.\n\n"
+            "<b>Формат ответа API:</b> JSON-массив или объект с массивом <code>results</code>, <code>data</code> либо <code>tracks</code>.\n"
+            "У каждого результата должны быть поля <code>artist</code>, <code>title</code> и <code>url</code>.\n"
+            "Ссылка на аудио должна начинаться с <code>https://</code>.",
             parse_mode=ParseMode.HTML
         )
         return
@@ -470,23 +482,34 @@ async def receive_track_list(message: Message):
         ADD_SOURCE_WAIT.discard(user_id)
         parts = (message.text or "").split("|", 1)
         if len(parts) != 2 or not parts[0].strip() or not parts[1].strip():
-            await message.answer("Не понял формат. Отправь: Название | https://адрес/search?q={query}")
+            await message.answer(
+                "⚠️ <b>НЕВЕРНЫЙ ФОРМАТ</b>\n"
+                "Отправь данные так:\n"
+                "<blockquote><code>Название | https://адрес/search?q={query}</code></blockquote>",
+                parse_mode=ParseMode.HTML
+            )
             return
         name, url = parts[0].strip()[:50], parts[1].strip()
         if not url.startswith("https://") or not urllib.parse.urlparse(url).hostname:
-            await message.answer("Источник должен иметь корректный HTTPS-адрес.")
+            await message.answer("⚠️ Источник должен иметь корректный HTTPS-адрес.")
             return
         if not any(token in url for token in ("{query}", "{artist}", "{title}")):
-            await message.answer("Добавь в URL хотя бы один параметр: {query}, {artist} или {title}.")
+            await message.answer(
+                "⚠️ В URL нужен хотя бы один параметр: <code>{query}</code>, "
+                "<code>{artist}</code> или <code>{title}</code>.",
+                parse_mode=ParseMode.HTML
+            )
             return
         sources = CUSTOM_SOURCES.setdefault(user_id, [])
         if len(sources) >= 5:
-            await message.answer("Можно добавить не более 5 собственных источников.")
+            await message.answer("⚠️ Достигнут лимит: не более 5 собственных источников.")
             return
         sources.append({"name": name, "url": url, "enabled": True})
         await message.answer(
-            f"Источник <b>{html.escape(name)}</b> добавлен.\n"
-            "Его можно включать в поиск сразу; управление — команда /settings.",
+            "✅ <b>ИСТОЧНИК ДОБАВЛЕН</b>\n"
+            f"<blockquote>{html.escape(name)}</blockquote>"
+            "Он включён и будет участвовать в поиске.\n"
+            "Управление источниками: /settings.",
             parse_mode=ParseMode.HTML,
             reply_markup=settings_keyboard(user_id)
         )
@@ -496,7 +519,12 @@ async def receive_track_list(message: Message):
     if not tracks:
         await message.answer("Не распознал список. Формат: Исполнитель — Название трека")
         return
-    status = await message.answer(f"🔎 Ищу совпадения для {len(tracks)} треков. Пока ничего не скачиваю…")
+    status = await message.answer(
+        "🔎 <b>ПОИСК НАЧАЛСЯ</b>\n"
+        f"Композиции в списке: <b>{len(tracks)}</b>\n"
+        "Проверяю доступные источники. Скачивание пока не запускается.",
+        parse_mode=ParseMode.HTML
+    )
     found_items = []
     missing = []
     for index, (artist, title) in enumerate(tracks):
@@ -510,17 +538,26 @@ async def receive_track_list(message: Message):
             missing.append((index, artist, title, reason))
         if (index + 1) % 5 == 0:
             try:
-                await status.edit_text(f"🔎 Проверено {index + 1}/{len(tracks)}. Совпадений: {len(found_items)}.")
+                await status.edit_text(
+                    "🔎 <b>ИДЁТ ПОИСК</b>\n"
+                    f"Проверено: <b>{index + 1}/{len(tracks)}</b>\n"
+                    f"Найдено: <b>{len(found_items)}</b>",
+                    parse_mode=ParseMode.HTML
+                )
             except Exception:
                 pass
     if not found_items:
         # No matches means there is nothing to select or download.
         PENDING.pop(selection_key(message, message.from_user.id), None)
         lines = [
-            f"🔎 Поиск завершён: найдено 0 из {len(tracks)} треков.",
+            "🔎 <b>ПОИСК ЗАВЕРШЁН</b>",
+            "━━━━━━━━━━━━━━━━━━",
+            f"Найдено: <b>0 из {len(tracks)}</b>",
             "",
-            "<b>Ничего не найдено.</b>",
-            "Попробуй изменить написание исполнителя или названия."
+            "Не удалось найти ни одной композиции.",
+            "<i>Проверь написание исполнителя и названия или включи другие источники в /settings.</i>",
+            "",
+            "<b>Без совпадений:</b>"
         ]
         for i, artist, title, reason in missing[:12]:
             lines.append(
@@ -595,7 +632,11 @@ async def selection_callback(callback: CallbackQuery):
             state["downloading"] = True
             chosen = [item for item in state["items"] if item["index"] in state["selected"]]
             await callback.message.edit_text(
-                f"⬇️ Скачиваю и отправляю {len(chosen)} MP3. Это может занять время…"
+                "⬇️ <b>ЗАГРУЗКА ТРЕКОВ</b>\n"
+                "━━━━━━━━━━━━━━━━━━\n"
+                f"Подготовлено к отправке: <b>{len(chosen)}</b>\n"
+                "Скачиваю и отправляю MP3-файлы…",
+                parse_mode=ParseMode.HTML
             )
             sent, failed = 0, []
             for item in chosen:
@@ -612,7 +653,11 @@ async def selection_callback(callback: CallbackQuery):
                 except Exception as exc:
                     log.exception("Download failed: %s — %s", item["requested_artist"], item["requested_title"])
                     failed.append((item["requested_artist"], item["requested_title"], "MP3 недоступен"))
-            result = f"Готово. Отправлено: {sent} из {len(chosen)}."
+            result = (
+                "✅ <b>ЗАГРУЗКА ЗАВЕРШЕНА</b>\n"
+                "━━━━━━━━━━━━━━━━━━\n"
+                f"Успешно отправлено: <b>{sent} из {len(chosen)}</b>"
+            )
             if failed:
                 result += f"\nНе удалось скачать: {len(failed)}."
                 for artist, title, reason in failed[:15]:
