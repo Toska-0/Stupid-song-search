@@ -123,8 +123,8 @@ def parse_track_list(text: str):
         line = line.strip().lstrip("•*- ").strip()
         if not line:
             continue
-        line = re.sub(r"^\\d+[.)]\\s*", "", line)
-        match = re.match(r"^(.+?)\\s+[—–-]\\s+(.+?)$", line)
+        line = re.sub(r"^\d+[.)]\s*", "", line)
+        match = re.match(r"^(.+?)\s+[—–-]\s+(.+?)$", line)
         if match:
             artist, title = match.group(1).strip(), match.group(2).strip()
             if artist and title:
@@ -134,7 +134,7 @@ def parse_track_list(text: str):
 
 def _norm(value: str) -> str:
     value = (value or "").lower().replace("&", " and ")
-    value = re.sub(r"[\\W_]+", " ", value, flags=re.UNICODE)
+    value = re.sub(r"[\W_]+", " ", value, flags=re.UNICODE)
     return " ".join(value.split())
 
 
@@ -146,7 +146,7 @@ def _ia_json(url: str):
 
 def find_legal_audio_sync(artist: str, title: str):
     # Only use Internet Archive items with explicit CC/Public Domain metadata.
-    query = 'mediatype:audio AND title:"%s"' % title.replace('"', "\\\"")
+    query = 'mediatype:audio AND title:"%s"' % title.replace('"', "\\"")
     search_url = "https://archive.org/advancedsearch.php?" + urllib.parse.urlencode({
         "q": query, "fl[]": ["identifier", "title", "creator"],
         "rows": 20, "page": 1, "output": "json",
@@ -217,7 +217,7 @@ async def deliver_track_list(message: Message, tracks):
                 missing.append("%s — %s" % (artist, title))
             else:
                 data, filename, license_url = result
-                caption = "%s — %s\\nИсточник: Internet Archive\\nЛицензия: %s" % (
+                caption = "%s — %s\nИсточник: Internet Archive\nЛицензия: %s" % (
                     artist, title, license_url
                 )
                 await message.answer_audio(
@@ -232,11 +232,11 @@ async def deliver_track_list(message: Message, tracks):
 
     report = ["📦 Поиск завершён. Отправлено: %d из %d." % (len(sent), len(tracks))]
     if missing:
-        report.append("\\nНе найдено в разрешённых источниках (%d):" % len(missing))
+        report.append("\nНе найдено в разрешённых источниках (%d):" % len(missing))
         report.extend("• " + item for item in missing[:35])
         if len(missing) > 35:
             report.append("…и ещё %d" % (len(missing) - 35))
-    await status.edit_text("\\n".join(report))
+    await status.edit_text("\n".join(report))
 
 
 def track_label(track) -> str:
@@ -276,8 +276,8 @@ async def playlist_message(message: Message):
             await deliver_track_list(message, tracks)
         else:
             await message.answer(
-                "Не распознал список. Формат строк:\\n"
-                "Исполнитель, Исполнитель — Название трека\\n\\n"
+                "Не распознал список. Формат строк:\n"
+                "Исполнитель, Исполнитель — Название трека\n\n"
                 "Или отправь ссылку на публичный плейлист Яндекс Музыки."
             )
         return
@@ -292,7 +292,7 @@ async def playlist_message(message: Message):
         title = getattr(playlist, "title", None) or "Плейлист Яндекс Музыки"
         sessions[message.from_user.id] = PlaylistSession(tracks=tracks, title=title)
         await status.edit_text(
-            f"🎵 <b>{title}</b>\\nКомпозиции: {len(tracks)}\\nВыбери треки кнопками ниже:",
+            f"🎵 <b>{title}</b>\nКомпозиции: {len(tracks)}\nВыбери треки кнопками ниже:",
             reply_markup=make_keyboard(message.from_user.id),
             parse_mode="HTML",
         )
