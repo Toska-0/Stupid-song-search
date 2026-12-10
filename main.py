@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import html
 import json
 import logging
 import os
@@ -11,6 +12,7 @@ from difflib import SequenceMatcher
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import CommandStart, Command
 from aiogram.types import Message, BufferedInputFile
+from aiogram.enums import ParseMode
 from aiohttp import web
 from aiogram.webhook.aiohttp_server import SimpleRequestHandler
 
@@ -216,6 +218,27 @@ def search_archive(artist: str, title: str):
     return None, last_error
 
 
+def short_reason(reason: str) -> str:
+    value = (reason or "").lower()
+    if "не настроен" in value or "client_id" in value:
+        return "Нужен ключ Jamendo"
+    if "не найден" in value or "совпад" in value or "нет результата" in value:
+        return "Совпадение не найдено"
+    if "запретил скачивание" in value or "разреш" in value or "лиценз" in value:
+        return "Скачивание недоступно по лицензии"
+    if "mp3 недоступен" in value or "не удалось скачать" in value or "не скачался" in value:
+        return "MP3 недоступен"
+    if "html" in value or "не похож на mp3" in value:
+        return "Источник вернул не MP3"
+    if "48 мб" in value or "слишком большой" in value:
+        return "Файл слишком большой"
+    if "urlerror" in value or "timeouterror" in value or "httperror" in value:
+        return "Источник временно недоступен"
+    if "ошибка сервиса" in value or "ошибка метаданных" in value:
+        return "Ошибка источника"
+    return "Нет доступного MP3"
+
+
 def find_audio(artist: str, title: str):
     errors = []
     # Search several independent catalogs; only download files explicitly exposed by the providers.
@@ -269,10 +292,10 @@ async def receive_track_list(message: Message):
                 )
                 sent += 1
             else:
-                failed.append(f"{index}. {artist} — {title}\nПричина: {reason or 'нет результата'}")
+                failed.append((f"{index}. {html.escape(artist)} — {html.escape(title)}", short_reason(reason)))
         except Exception as exc:
             log.exception("Track processing failed: %s — %s", artist, title)
-            failed.append(f"{index}. {artist} — {title}\nПричина: ошибка отправки: {type(exc).__name__}: {exc}")
+            failed.append((f"{index}. {html.escape(artist)} — {html.escape(title)}", "Ошибка отправки в Telegram"))
         if index % 5 == 0:
             try:
                 await status.edit_text(f"🔎 Обработано {index}/{len(tracks)}. Отправлено MP3: {sent}.")
@@ -281,18 +304,19 @@ async def receive_track_list(message: Message):
     report = [f"Готово. Отправлено MP3: {sent} из {len(tracks)}."]
     await status.edit_text(report[0])
     if failed:
-        log.warning("Failed tracks (%s):\n%s", len(failed), "\n".join(failed))
-        header = f"Не отправлено: {len(failed)}. Причина по каждому треку:"
+        log.warning("Failed tracks (%s): %s", len(failed), failed)
+        header = f"Не отправлено: {len(failed)}. Причины:"
         chunk = header
-        for item in failed:
+        for track_line, reason_text in failed:
+            item = f"{track_line}\n<blockquote>«{html.escape(reason_text)}»</blockquote>"
             part = "\n\n" + item
             if len(chunk) + len(part) > 3500:
-                await message.answer(chunk)
+                await message.answer(chunk, parse_mode=ParseMode.HTML)
                 chunk = item
             else:
                 chunk += part
         if chunk:
-            await message.answer(chunk)
+            await message.answer(chunk, parse_mode=ParseMode.HTML)
 
 
 async def health(request: web.Request):
