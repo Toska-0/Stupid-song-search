@@ -275,11 +275,11 @@ async def receive_track_list(message: Message):
     report = [f"Готово. Отправлено MP3: {sent} из {len(tracks)}."]
     await status.edit_text(report[0])
     if failed:
-        log.warning("Failed tracks (%s):\\n%s", len(failed), "\\n".join(failed))
+        log.warning("Failed tracks (%s):\n%s", len(failed), "\n".join(failed))
         header = f"Не отправлено: {len(failed)}. Причина по каждому треку:"
         chunk = header
         for item in failed:
-            part = "\\n\\n" + item
+            part = "\n\n" + item
             if len(chunk) + len(part) > 3500:
                 await message.answer(chunk)
                 chunk = item
