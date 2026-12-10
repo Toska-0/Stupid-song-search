@@ -40,11 +40,27 @@ class PlaylistSession:
 sessions: dict[int, PlaylistSession] = {}
 
 def playlist_id_from_url(value: str) -> str | None:
-    user_match = re.search(r"music\\.yandex\\.(?:ru|com|by|kz|uz)/users/([^/?#]+)/playlists/(\\d+)", value)
-    if user_match:
-        return "users/%s/playlists/%s" % (user_match.group(1), user_match.group(2))
-    match = re.search(r"music\\.yandex\\.(?:ru|com|by|kz|uz)/playlists/((?:lk\\.)?[0-9a-fA-F-]{36})", value)
-    return match.group(1) if match else None
+    # Parse URL path independently from query parameters and Telegram preview text.
+    from urllib.parse import urlparse, unquote
+    candidate = (value or "").strip()
+    match = re.search(r"https?://[^\\s<>]+", candidate)
+    if match:
+        candidate = match.group(0).rstrip(").,!?]}")
+    parsed = urlparse(candidate if "://" in candidate else "https://" + candidate)
+    host = (parsed.hostname or "").lower()
+    if not (host == "music.yandex.ru" or host.endswith(".music.yandex.ru")
+            or host == "music.yandex.com" or host.endswith(".music.yandex.com")
+            or host == "music.yandex.by" or host == "music.yandex.kz"
+            or host == "music.yandex.uz"):
+        return None
+    path = unquote(parsed.path).strip("/")
+    old = re.fullmatch(r"users/([^/]+)/playlists/(\\d+)", path)
+    if old:
+        return "users/%s/playlists/%s" % (old.group(1), old.group(2))
+    new = re.fullmatch(r"playlists/((?:lk\\.)?[0-9a-fA-F-]{36})", path)
+    if new:
+        return new.group(1)
+    return None
 def load_playlist_sync(playlist_id: str):
     # Same working API flow as music_playlists.plugin.
     headers = {
