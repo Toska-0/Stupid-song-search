@@ -41,13 +41,6 @@ CUSTOM_SOURCES: dict[int, list[dict]] = {}
 ADD_SOURCE_WAIT: set[int] = set()
 PAGE_SIZE = 8
 
-BUILTIN_SOURCES = {
-    "freetouse": ("Free To Use", search_freetouse if "search_freetouse" in globals() else None),
-    "jamendo": ("Jamendo", None),
-    "archive": ("Internet Archive", None),
-}
-
-
 def user_settings(user_id: int) -> dict:
     return USER_SETTINGS.setdefault(user_id, {"freetouse": True, "jamendo": True, "archive": True})
 
@@ -72,9 +65,9 @@ def settings_text(user_id: int) -> str:
     enabled = sum(bool(settings.get(key, True)) for key in ("freetouse", "jamendo", "archive"))
     custom_count = len(CUSTOM_SOURCES.get(user_id, []))
     return (
-        "<b>⚙️ Настройки поиска</b>\\n"
-        f"Встроенные источники включены: {enabled}/3\\n"
-        f"Собственных источников: {custom_count}\\n\\n"
+        "<b>⚙️ Настройки поиска</b>\n"
+        f"Встроенные источники включены: {enabled}/3\n"
+        f"Собственных источников: {custom_count}\n\n"
         "Нажми на источник, чтобы включить или выключить его. "
         "Собственные источники должны отдавать JSON со списком треков."
     )
@@ -387,7 +380,7 @@ async def update_selection_message(callback: CallbackQuery, state: dict):
 async def start(message: Message):
     await message.answer(
         "Привет! Отправь список текстом: Исполнитель — Название. До 300 треков.\n"
-        "Сначала покажу найденные совпадения — ты отметишь нужные и нажмёшь «Скачать выбранное».\\n"
+        "Сначала покажу найденные совпадения — ты отметишь нужные и нажмёшь «Скачать выбранное».\n"
         "Настройки источников: /settings"
     )
 
@@ -418,8 +411,8 @@ async def source_settings_callback(callback: CallbackQuery):
         ADD_SOURCE_WAIT.add(user_id)
         await callback.answer()
         await callback.message.answer(
-            "Отправь источник одной строкой в формате:\\n"
-            "<code>Название | https://example.com/search?q={query}</code>\\n\\n"
+            "Отправь источник одной строкой в формате:\n"
+            "<code>Название | https://example.com/search?q={query}</code>\n\n"
             "Поддерживаются плейсхолдеры <code>{query}</code>, <code>{artist}</code>, "
             "<code>{title}</code>. Источник должен возвращать JSON: массив или объект "
             "с массивом <code>results</code>, <code>data</code> либо <code>tracks</code>. "
@@ -472,7 +465,7 @@ async def receive_track_list(message: Message):
             return
         sources.append({"name": name, "url": url})
         await message.answer(
-            f"Источник <b>{html.escape(name)}</b> добавлен.\\n"
+            f"Источник <b>{html.escape(name)}</b> добавлен.\n"
             "Его можно включать в поиск сразу; управление — команда /settings.",
             parse_mode=ParseMode.HTML,
             reply_markup=settings_keyboard(user_id)
@@ -511,12 +504,12 @@ async def receive_track_list(message: Message):
         ]
         for i, artist, title, reason in missing[:12]:
             lines.append(
-                f"\\n{i + 1}. {html.escape(artist)} — {html.escape(title)}"
-                f"\\n<blockquote>«{html.escape(reason)}»</blockquote>"
+                f"\n{i + 1}. {html.escape(artist)} — {html.escape(title)}"
+                f"\n<blockquote>«{html.escape(reason)}»</blockquote>"
             )
         if len(missing) > 12:
-            lines.append(f"\\n…и ещё {len(missing) - 12} треков без совпадений.")
-        await status.edit_text("\\n".join(lines), parse_mode=ParseMode.HTML)
+            lines.append(f"\n…и ещё {len(missing) - 12} треков без совпадений.")
+        await status.edit_text("\n".join(lines), parse_mode=ParseMode.HTML)
         return
 
     state_id = secrets.token_hex(4)
@@ -529,15 +522,15 @@ async def receive_track_list(message: Message):
     text, markup = render_selection(state)
     if missing:
         # Compact failure reasons; keep the long per-track detail out of the main selection screen.
-        preview = "\\n".join(
+        preview = "\n".join(
             f"• {i + 1}. {html.escape(a)} — {html.escape(t)} <blockquote>«{html.escape(reason)}»</blockquote>"
             for i, a, t, reason in missing[:8]
         )
         if len(missing) > 8:
-            preview += f"\\n…и ещё {len(missing) - 8} без совпадений."
-        text += f"\\n\\n<b>Не найдено: {len(missing)}</b>"
+            preview += f"\n…и ещё {len(missing) - 8} без совпадений."
+        text += f"\n\n<b>Не найдено: {len(missing)}</b>"
         if preview:
-            text += "\\n" + preview
+            text += "\n" + preview
     try:
         await status.edit_text(text, reply_markup=markup, parse_mode=ParseMode.HTML)
     except Exception:
