@@ -561,7 +561,7 @@ async def receive_track_list(message: Message):
         ]
         for i, artist, title, reason in missing[:12]:
             lines.append(
-                f"\n{i + 1}. {html.escape(artist)} — {html.escape(title)}"
+                f"\n{i + 1}. <b>{html.escape(artist)} — {html.escape(title)}</b>"
                 f"\n<blockquote>«{html.escape(reason)}»</blockquote>"
             )
         if len(missing) > 12:
