@@ -245,10 +245,6 @@ async def on_startup(app: web.Application):
     log.info("Webhook configured: %s", webhook_url)
 
 
-async def on_cleanup(app: web.Application):
-    await bot.session.close()
-
-
 def create_app() -> web.Application:
     app = web.Application()
     app.router.add_get("/", health)
@@ -259,7 +255,6 @@ def create_app() -> web.Application:
         handle_in_background=True,
     ).register(app, path=WEBHOOK_PATH)
     app.on_startup.append(on_startup)
-    app.on_cleanup.append(on_cleanup)
     return app
 
 
