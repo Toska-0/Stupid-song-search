@@ -394,7 +394,7 @@ async def start(message: Message):
         "━━━━━━━━━━━━━━━━━━\n"
         "Пришли список композиций — я найду доступные MP3 и покажу результаты для выбора.\n\n"
         "<b>Формат одной строки:</b>\n"
-        "<blockquote><code>Исполнитель — Название трека</code></blockquote>"
+        "<blockquote><code>Исполнитель — Название трека</code></blockquote>\n"
         "<b>Лимит:</b> до 300 композиций.\n\n"
         "⚙️ Источники поиска: /settings\n"
         "ℹ️ Помощь: /help",
@@ -517,7 +517,12 @@ async def receive_track_list(message: Message):
 
     tracks = parse_track_list(message.text or "")
     if not tracks:
-        await message.answer("Не распознал список. Формат: Исполнитель — Название трека")
+        await message.answer(
+            "⚠️ <b>НЕ УДАЛОСЬ РАСПОЗНАТЬ СПИСОК</b>\n"
+            "Добавь каждую композицию с новой строки в формате:\n"
+            "<blockquote><code>Исполнитель — Название трека</code></blockquote>",
+            parse_mode=ParseMode.HTML
+        )
         return
     status = await message.answer(
         "🔎 <b>ПОИСК НАЧАЛСЯ</b>\n"
@@ -659,9 +664,12 @@ async def selection_callback(callback: CallbackQuery):
                 f"Успешно отправлено: <b>{sent} из {len(chosen)}</b>"
             )
             if failed:
-                result += f"\nНе удалось скачать: {len(failed)}."
+                result += f"\n\n⚠️ <b>НЕ УДАЛОСЬ ОТПРАВИТЬ: {len(failed)}</b>"
                 for artist, title, reason in failed[:15]:
-                    result += f"\n• {html.escape(artist)} — {html.escape(title)}\n<blockquote>«{reason}»</blockquote>"
+                    result += (
+                        f"\n{html.escape(artist)} — {html.escape(title)}"
+                        f"\n<blockquote>«{html.escape(reason)}»</blockquote>"
+                    )
                 if len(failed) > 15:
                     result += f"\n…и ещё {len(failed) - 15}."
             await callback.message.edit_text(result, parse_mode=ParseMode.HTML)
