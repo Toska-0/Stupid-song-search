@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import hashlib
 import html
 import logging
@@ -13,6 +14,7 @@ from aiogram.enums import ParseMode
 from aiogram.filters import CommandStart, Command
 from aiogram.types import Message, BufferedInputFile, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
 from aiohttp import web
+from cryptography.fernet import Fernet, InvalidToken
 from aiogram.webhook.aiohttp_server import SimpleRequestHandler
 
 from search_sources import (
@@ -36,6 +38,7 @@ PENDING: dict[tuple[int, int], dict] = {}
 USER_SETTINGS: dict[int, dict] = {}
 ADD_YANDEX_TOKEN_WAIT: set[int] = set()
 TOKEN_DB_PATH = os.getenv('TOKEN_DB_PATH', 'user_tokens.sqlite3')
+TOKEN_CIPHER = Fernet(base64.urlsafe_b64encode(hashlib.pbkdf2_hmac('sha256', BOT_TOKEN.encode('utf-8'), b'toska-yandex-token-v1', 200000, dklen=32)))
 ADD_SOURCE_WAIT: set[int] = set()
 PAGE_SIZE = 8
 
@@ -50,11 +53,17 @@ def init_token_db():
 def get_yandex_token(user_id: int) -> str | None:
     with sqlite3.connect(TOKEN_DB_PATH) as db:
         row = db.execute("SELECT yandex_token FROM user_tokens WHERE user_id = ?", (user_id,)).fetchone()
-    return row[0] if row else None
+    if not row:
+        return None
+    try:
+        return TOKEN_CIPHER.decrypt(row[0].encode("ascii")).decode("utf-8")
+    except (InvalidToken, UnicodeError, ValueError):
+        log.warning("Stored Yandex token could not be decrypted for user %s", user_id)
+        return None
 
 def save_yandex_token(user_id: int, token: str):
     with sqlite3.connect(TOKEN_DB_PATH) as db:
-        db.execute("INSERT INTO user_tokens(user_id, yandex_token, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP) ON CONFLICT(user_id) DO UPDATE SET yandex_token=excluded.yandex_token, updated_at=CURRENT_TIMESTAMP", (user_id, token))
+        db.execute("INSERT INTO user_tokens(user_id, yandex_token, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP) ON CONFLICT(user_id) DO UPDATE SET yandex_token=excluded.yandex_token, updated_at=CURRENT_TIMESTAMP", (user_id, TOKEN_CIPHER.encrypt(token.encode('utf-8')).decode('ascii')))
 
 def delete_yandex_token(user_id: int):
     with sqlite3.connect(TOKEN_DB_PATH) as db:
@@ -106,7 +115,7 @@ def settings_text(user_id: int) -> str:
         f"Встроенные: <b>{enabled}/{len(BUILTIN_SOURCES)}</b> · Свои: <b>{custom}/5</b>\n\n"
         "<b>Deezer / iTunes</b> — превью 30с, находят почти всё.\n"
         "<b>Free To Use / Jamendo / Archive</b> — полные треки.\n\n"
-        f"<b>Яндекс Музыка:</b> {'подключена' if get_yandex_token(user_id) else 'не подключена'} — личный токен расширяет поиск.\\n\\n"
+        f"<b>Яндекс Музыка:</b> {'подключена' if get_yandex_token(user_id) else 'не подключена'} — личный токен расширяет поиск.\n\n"
         "<i>Нажми на источник, чтобы вкл/выкл.</i>"
     )
 
@@ -262,15 +271,15 @@ async def yandex_token_callback(callback: CallbackQuery):
         if connected:
             rows.append([InlineKeyboardButton(text="🗑 Удалить токен", callback_data="ym:remove")])
         await callback.message.answer(
-            "🎵 <b>ЯНДЕКС МУЗЫКА</b>\\n━━━━━━━━━━━━━━━━━━\\n"
+            "🎵 <b>ЯНДЕКС МУЗЫКА</b>\n━━━━━━━━━━━━━━━━━━\n"
             + ("🟢 Личный токен сохранён. Он используется только для вашего поиска." if connected else "⚪ Токен не добавлен. Добавьте OAuth-токен Яндекс Музыки.")
-            + "\\n\\n<i>Токен не будет отображаться в сообщениях бота.</i>",
+            + "\n\n<i>Токен не будет отображаться в сообщениях бота.</i>",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=rows), parse_mode=ParseMode.HTML)
         await callback.answer()
     elif action == "add":
         ADD_YANDEX_TOKEN_WAIT.add(user_id)
         await callback.message.answer(
-            "🔐 <b>ОТПРАВЬТЕ ТОКЕН</b>\\nПришлите OAuth-токен следующим сообщением в этот личный чат. Сообщение с токеном будет удалено.",
+            "🔐 <b>ОТПРАВЬТЕ ТОКЕН</b>\nПришлите OAuth-токен следующим сообщением в этот личный чат. Сообщение с токеном будет удалено.",
             parse_mode=ParseMode.HTML)
         await callback.answer("Ожидаю токен")
     elif action == "remove":
