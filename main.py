@@ -239,7 +239,8 @@ async def receive_track_list(message: Message):
         save_yandex_token(user_id, supplied)
         supplied = ""
         await message.answer("✅ Личный токен Яндекс Музыки сохранён. Теперь поиск будет использовать его автоматически.")
-        return    tracks = parse_track_list(message.text or "")
+        return
+    tracks = parse_track_list(message.text or "")
     if not tracks:
         await message.answer(
             "⚠️ Формат каждой строки:\n<blockquote><code>Исполнитель — Название</code></blockquote>",
