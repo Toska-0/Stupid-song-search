@@ -131,6 +131,30 @@ def search_jamendo(artist, title):
         if found: break
     return found, None if found else "Нет точного совпадения"
 
+def search_yandex(artist, title, token):
+    if not token:
+        return [], "Личный токен Яндекс Музыки не добавлен"
+    try:
+        from yandex_music import Client
+        client = Client(token).init()
+        payload = client.search(f"{artist} {title}", type_="track")
+        tracks = getattr(getattr(payload, "tracks", None), "results", None) or []
+    except Exception as exc:
+        log.warning("Yandex Music search failed (%s)", type(exc).__name__)
+        return [], "Яндекс Музыка: токен недействителен или сервис недоступен"
+    found = []
+    for track in tracks[:30]:
+        fa = ", ".join(str(getattr(a, "name", "")) for a in (getattr(track, "artists", None) or []))
+        ft = str(getattr(track, "title", "") or "")
+        track_id = str(getattr(track, "id", "") or "")
+        if not track_id:
+            continue
+        ok, score = candidate_ok(artist, title, fa, ft, False)
+        if ok:
+            found.append({"artist": fa, "title": ft, "source": "Яндекс Музыка", "score": score + 0.06,
+                          "track_id": track_id, "kind": "yandex", "preview": False})
+    return found, None if found else "Нет совпадения в Яндекс Музыке"
+
 def search_archive(artist, title):
     safe_t, safe_a = title.replace('"', ""), artist.replace('"', "")
     found, seen = [], set()
@@ -187,10 +211,12 @@ def search_custom_source(source, artist, title):
 
 SEARCHERS = {"deezer": search_deezer, "itunes": search_itunes, "freetouse": search_freetouse, "jamendo": search_jamendo, "archive": search_archive}
 
-def find_candidates(artist, title, user_id, user_settings_fn):
+def find_candidates(artist, title, user_id, user_settings_fn, yandex_token=None):
     all_c, reasons = [], []
     settings = user_settings_fn(user_id)
     futs = [SEARCH_POOL.submit(fn, artist, title) for key, fn in SEARCHERS.items() if settings.get(key, True)]
+    if yandex_token:
+        futs.append(SEARCH_POOL.submit(search_yandex, artist, title, yandex_token))
     for src in CUSTOM_SOURCES.get(user_id, []):
         if src.get("enabled", True):
             futs.append(SEARCH_POOL.submit(search_custom_source, src, artist, title))
@@ -215,8 +241,19 @@ def find_candidates(artist, title, user_id, user_settings_fn):
     if any("временно недоступен" in x for x in reasons): return [], "Источники недоступны"
     return [], "Точное совпадение не найдено"
 
-def download_candidate(candidate, requested_title):
-    if candidate["kind"] == "jamendo":
+def download_candidate(candidate, requested_title, yandex_token=None):
+    if candidate["kind"] == "yandex":
+        if not yandex_token:
+            raise ValueError("Личный токен Яндекс Музыки не найден")
+        from yandex_music import Client
+        client = Client(yandex_token).init()
+        track = client.tracks([candidate["track_id"]])[0]
+        infos = track.get_download_info(get_direct_links=True)
+        direct_url = next((getattr(info, "direct_link", None) for info in infos if getattr(info, "direct_link", None)), None)
+        if not direct_url:
+            raise ValueError("Яндекс Музыка не предоставила ссылку на аудио")
+        url = direct_url
+    elif candidate["kind"] == "jamendo":
         if not JAMENDO_CLIENT_ID: raise ValueError("Jamendo key missing")
         url = "https://api.jamendo.com/v3.0/tracks/file/?" + urllib.parse.urlencode({"client_id": JAMENDO_CLIENT_ID, "id": candidate["track_id"], "audioformat": "mp32", "action": "download"})
     else:
