@@ -227,7 +227,7 @@ def resolve_yandex_url(url, yandex_token):
 
     parsed = urlparse(url.strip())
     host = (parsed.hostname or "").lower()
-    if not host.startswith("music.yandex."):
+    if not re.fullmatch(r"music\\.yandex\\.(?:[a-z]{2,3}|com\\.[a-z]{2})", host):
         return None, None, "Поддерживаются только ссылки Яндекс Музыки."
 
     client = Client(yandex_token).init()
@@ -271,10 +271,23 @@ def resolve_yandex_url(url, yandex_token):
     if tracks is None and hasattr(playlist, "fetch_tracks"):
         tracks = playlist.fetch_tracks()
     candidates = []
+    unresolved_ids = []
     for short in (tracks or [])[:300]:
         candidate = _track_to_candidate(short)
         if candidate:
-            candidates.append(candidate)
+            if candidate["title"] == "Без названия" or candidate["artist"] == "Неизвестный исполнитель":
+                unresolved_ids.append(candidate["track_id"])
+            else:
+                candidates.append(candidate)
+    if unresolved_ids:
+        try:
+            full_tracks = client.tracks(unresolved_ids)
+            for track in full_tracks or []:
+                candidate = _track_to_candidate(track)
+                if candidate:
+                    candidates.append(candidate)
+        except Exception:
+            log.exception("Could not expand playlist track metadata")
     if not candidates:
         return None, None, "В плейлисте не удалось найти доступные треки."
     title = str(getattr(playlist, "title", "") or "Плейлист Яндекс Музыки")
