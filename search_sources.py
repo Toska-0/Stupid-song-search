@@ -238,6 +238,8 @@ def find_candidates(artist, title, user_id, user_settings_fn, yandex_token=None)
         full = [x for x in ranked if not x.get("preview")]
         return (full + [x for x in ranked if x.get("preview")])[:5], ""
     if reasons and all(x == "Нужен ключ Jamendo" for x in reasons): return [], "Нужен ключ Jamendo"
+    yandex_error = next((x for x in reasons if x.startswith("Яндекс Музыка:")), None)
+    if yandex_error: return [], yandex_error
     if any("временно недоступен" in x for x in reasons): return [], "Источники недоступны"
     return [], "Точное совпадение не найдено"
 
