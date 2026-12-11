@@ -189,7 +189,7 @@ def search_archive(artist, title):
                 if name.lower().endswith(".mp3") and 0 < size <= MAX_AUDIO_SIZE:
                     url = "https://archive.org/download/" + urllib.parse.quote(ident, safe="") + "/" + urllib.parse.quote(name, safe="/")
                     seen.add(ident)
-                    found.append({"artist": fa, "title": ft, "source": "Internet Archive", "score": score, "url": url, "kind": "url", "license": lic, "preview": False})
+                    found.append({"artist": fa, "title": ft, "source": "Internet Archive", "score": score, "url": url, "kind": "url", "license": lic, "preview": False, "cover_url": str((meta.get("metadata") or {}).get("image") or "")})
                     break
         if found: break
     return found, None if found else "Нет MP3 с разрешённой лицензией"
