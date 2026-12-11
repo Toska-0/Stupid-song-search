@@ -23,6 +23,7 @@ yun head — Wasting Time
 | **Free To Use** | полный MP3 | royalty-free каталог |
 | **Jamendo** | полный MP3 | Creative Commons (нужен `JAMENDO_CLIENT_ID`) |
 | **Internet Archive** | полный MP3 | только с явной CC / Public Domain лицензией |
+| **Яндекс Музыка** | полные треки при наличии доступа | личный OAuth-токен добавляется в `/settings` |
 | **Свои API** | по URL-шаблону | настраивается в `/settings` |
 
 По умолчанию включены Deezer + iTunes + Free To Use + Jamendo.  
@@ -33,7 +34,7 @@ Archive выключен по умолчанию (медленно и узкий
 ## Команды
 
 - `/start` — описание
-- `/settings` — включить/выключить источники, добавить свой API
+- `/settings` — включить/выключить источники, добавить свой API и личный токен Яндекс Музыки
 - `/help` — то же, что start
 
 ## Деплой на Render (Free Web Service)
@@ -44,6 +45,8 @@ Archive выключен по умолчанию (медленно и узкий
 4. Start: `python main.py`
 5. Env: `BOT_TOKEN` = токен от @BotFather
 6. Опционально: `JAMENDO_CLIENT_ID`
+
+Личный токен Яндекс Музыки добавляется самим пользователем в `/settings` → «Яндекс Музыка». Токены хранятся отдельно для каждого Telegram-пользователя в SQLite и шифруются ключом, производным от `BOT_TOKEN`. Исходное сообщение с токеном бот пытается удалить. Для сохранения базы между пересозданиями Render-инстанса укажите `TOKEN_DB_PATH` на подключённый persistent disk.
 
 `RENDER_EXTERNAL_URL` и `PORT` подставляются Render автоматически. Webhook регистрируется при старте.
 
