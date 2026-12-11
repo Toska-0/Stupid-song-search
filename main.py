@@ -263,7 +263,7 @@ async def receive_track_list(message: Message):
         await message.answer("✅ Личный токен Яндекс Музыки сохранён. Теперь поиск будет использовать его автоматически.")
         return
     supplied_text = (message.text or "").strip()
-    url_match = re.search(r"https?://[^\\s<>]+", supplied_text, re.IGNORECASE)
+    url_match = re.search(r"https?://[^\s<>]+", supplied_text, re.IGNORECASE)
     if url_match:
         supplied_url = url_match.group(0).rstrip(".,!?)»")
         if not get_yandex_token(user_id):
