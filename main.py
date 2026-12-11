@@ -17,7 +17,7 @@ from cryptography.fernet import Fernet, InvalidToken
 from aiogram.webhook.aiohttp_server import SimpleRequestHandler
 
 from search_sources import (
-    find_candidates, download_candidate, download_cover,
+    find_candidates, download_candidate, download_cover, resolve_yandex_url,
 )
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
@@ -42,6 +42,8 @@ PAGE_SIZE = 8
 def init_token_db():
     with sqlite3.connect(TOKEN_DB_PATH) as db:
         db.execute("CREATE TABLE IF NOT EXISTS user_tokens (user_id INTEGER PRIMARY KEY, yandex_token TEXT NOT NULL, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)")
+        db.execute("CREATE TABLE IF NOT EXISTS bot_users (user_id INTEGER PRIMARY KEY, first_seen TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)")
+        db.execute("CREATE TABLE IF NOT EXISTS app_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
     try:
         os.chmod(TOKEN_DB_PATH, 0o600)
     except OSError:
@@ -65,6 +67,23 @@ def save_yandex_token(user_id: int, token: str):
 def delete_yandex_token(user_id: int):
     with sqlite3.connect(TOKEN_DB_PATH) as db:
         db.execute("DELETE FROM user_tokens WHERE user_id = ?", (user_id,))
+
+
+def register_user(user_id: int):
+    with sqlite3.connect(TOKEN_DB_PATH) as db:
+        db.execute("INSERT OR IGNORE INTO bot_users(user_id) VALUES (?)", (user_id,))
+
+
+def get_meta(key: str):
+    with sqlite3.connect(TOKEN_DB_PATH) as db:
+        row = db.execute("SELECT value FROM app_meta WHERE key = ?", (key,)).fetchone()
+    return row[0] if row else None
+
+
+def set_meta(key: str, value: str):
+    with sqlite3.connect(TOKEN_DB_PATH) as db:
+        db.execute("INSERT INTO app_meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value))
+
 
 init_token_db()
 
@@ -159,6 +178,7 @@ async def update_selection_message(callback: CallbackQuery, state: dict):
 @dp.message(CommandStart())
 async def start(message: Message):
     user_id = message.from_user.id
+    register_user(user_id)
     connected = bool(get_yandex_token(user_id))
     intro = (
         "🎵 <b>МУЗЫКАЛЬНЫЙ ПОИСК</b>\n━━━━━━━━━━━━━━━━━━\n"
@@ -175,6 +195,7 @@ async def start(message: Message):
 
 @dp.message(Command("settings"))
 async def settings_command(message: Message):
+    register_user(message.from_user.id)
     await message.answer(settings_text(message.from_user.id),
                          reply_markup=token_keyboard(message.from_user.id), parse_mode=ParseMode.HTML)
 
@@ -220,6 +241,7 @@ async def yandex_token_callback(callback: CallbackQuery):
 @dp.message(F.text)
 async def receive_track_list(message: Message):
     user_id = message.from_user.id
+    register_user(user_id)
     if user_id in ADD_YANDEX_TOKEN_WAIT:
         ADD_YANDEX_TOKEN_WAIT.discard(user_id)
         supplied = (message.text or "").strip()
@@ -240,6 +262,71 @@ async def receive_track_list(message: Message):
         supplied = ""
         await message.answer("✅ Личный токен Яндекс Музыки сохранён. Теперь поиск будет использовать его автоматически.")
         return
+    supplied_text = (message.text or "").strip()
+    if re.search(r"https?://", supplied_text, re.IGNORECASE):
+        if not get_yandex_token(user_id):
+            await message.answer(
+                "⚠️ <b>Сначала добавьте токен Яндекс Музыки.</b>",
+                reply_markup=token_keyboard(user_id), parse_mode=ParseMode.HTML)
+            return
+        status = await message.answer("🔗 <b>ОБРАБАТЫВАЮ ССЫЛКУ ЯНДЕКС МУЗЫКИ…</b>", parse_mode=ParseMode.HTML)
+        try:
+            link_kind, link_data, link_error = await asyncio.to_thread(
+                resolve_yandex_url, supplied_text, get_yandex_token(user_id))
+        except Exception:
+            log.exception("Yandex URL resolve failed")
+            link_kind, link_data, link_error = None, None, "Не удалось обработать ссылку. Проверьте её и попробуйте ещё раз."
+        if link_error:
+            await status.edit_text("⚠️ " + html.escape(link_error))
+            return
+        if link_kind == "track":
+            candidate = link_data
+            try:
+                data, filename, source = await asyncio.to_thread(
+                    download_candidate, candidate, candidate["title"], get_yandex_token(user_id))
+                cover_data = await asyncio.to_thread(download_cover, candidate)
+                send_args = {
+                    "chat_id": message.chat.id,
+                    "audio": BufferedInputFile(data, filename=filename),
+                    "title": candidate.get("title") or "Без названия",
+                    "performer": candidate.get("artist") or "Неизвестный исполнитель",
+                    "caption": f"{candidate.get('artist', 'Неизвестный исполнитель')} — {candidate.get('title', 'Без названия')}\nИсточник: {source}"[:1024],
+                }
+                if cover_data:
+                    send_args["thumbnail"] = BufferedInputFile(cover_data, filename="cover.jpg")
+                try:
+                    await bot.send_audio(**send_args)
+                except Exception:
+                    if not cover_data:
+                        raise
+                    send_args.pop("thumbnail", None)
+                    await bot.send_audio(**send_args)
+                await status.delete()
+            except Exception:
+                log.exception("Direct track link download failed")
+                await status.edit_text("⚠️ Не удалось скачать этот трек. Возможно, Яндекс Музыка не предоставляет файл для загрузки.")
+            return
+        if link_kind == "playlist":
+            candidates = link_data["tracks"][:MAX_TRACKS]
+            found_items = [{
+                "index": index,
+                "requested_artist": item.get("artist") or "Неизвестный исполнитель",
+                "requested_title": item.get("title") or "Без названия",
+                "candidate": item,
+                "alternatives": [],
+            } for index, item in enumerate(candidates)]
+            state_id = secrets.token_hex(4)
+            state = {
+                "id": state_id, "total": len(found_items), "items": found_items,
+                "selected": {item["index"] for item in found_items}, "page": 0,
+                "missing": [], "downloading": False,
+            }
+            PENDING[selection_key(message, user_id)] = state
+            text, markup = render_selection(state)
+            text = f"🎵 <b>{html.escape(link_data['title'])}</b>\n\n" + text
+            await status.edit_text(text, reply_markup=markup, parse_mode=ParseMode.HTML)
+            return
+
     tracks = parse_track_list(message.text or "")
     if not tracks:
         await message.answer(
@@ -393,6 +480,27 @@ async def on_startup(app: web.Application):
     await bot.set_webhook(url=webhook_url, secret_token=WEBHOOK_SECRET,
                           allowed_updates=dp.resolve_used_update_types())
     log.info("Webhook: %s", webhook_url)
+
+    # Render exposes the deployed commit SHA. Keep the last value in the same
+    # persistent SQLite database as user records to avoid duplicate notices.
+    deploy_version = os.getenv("RENDER_GIT_COMMIT", "").strip()
+    if deploy_version:
+        previous_version = get_meta("render_git_commit")
+        if previous_version and previous_version != deploy_version:
+            with sqlite3.connect(TOKEN_DB_PATH) as db:
+                user_rows = db.execute("SELECT user_id FROM bot_users").fetchall()
+            notice = (
+                "🆕 <b>БОТ ОБНОВИЛСЯ</b>\n━━━━━━━━━━━━━━━━━━\n"
+                "Бот успешно обновлён. Откройте /settings и проверьте подключение Яндекс Музыки.\n\n"
+                "Если токен не сохранился или поиск не работает, добавьте токен заново через кнопку «Добавить токен». "
+                "Инструкция доступна по кнопке «Где взять токен»."
+            )
+            for (user_id,) in user_rows:
+                try:
+                    await bot.send_message(user_id, notice, parse_mode=ParseMode.HTML)
+                except Exception as exc:
+                    log.info("Could not send deploy notice to user %s (%s)", user_id, type(exc).__name__)
+        set_meta("render_git_commit", deploy_version)
 
 
 def create_app() -> web.Application:
