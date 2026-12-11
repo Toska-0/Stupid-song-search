@@ -233,10 +233,11 @@ def resolve_yandex_url(url, yandex_token):
     client = Client(yandex_token).init()
     path = parsed.path
 
-    track_match = re.search(r"/(?:album/\d+/)?track/(\d+)", path)
+    track_match = re.search(r"/(?:album/(\d+)/)?track/(\d+)", path)
     if track_match:
-        track_id = track_match.group(1)
-        tracks = client.tracks([track_id])
+        album_id, track_id = track_match.groups()
+        lookup_id = f"{track_id}:{album_id}" if album_id else track_id
+        tracks = client.tracks([lookup_id])
         if not tracks:
             return None, None, "Не удалось получить этот трек из Яндекс Музыки."
         candidate = _track_to_candidate(tracks[0])
@@ -276,7 +277,9 @@ def resolve_yandex_url(url, yandex_token):
         candidate = _track_to_candidate(short)
         if candidate:
             if candidate["title"] == "Без названия" or candidate["artist"] == "Неизвестный исполнитель":
-                unresolved_ids.append(candidate["track_id"])
+                album_id = getattr(short, "album_id", None)
+                lookup_id = f"{candidate['track_id']}:{album_id}" if album_id else candidate["track_id"]
+                unresolved_ids.append(lookup_id)
             else:
                 candidates.append(candidate)
     if unresolved_ids:
