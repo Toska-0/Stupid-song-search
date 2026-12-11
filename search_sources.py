@@ -248,11 +248,11 @@ def download_candidate(candidate, requested_title, yandex_token=None):
         from yandex_music import Client
         client = Client(yandex_token).init()
         track = client.tracks([candidate["track_id"]])[0]
-        infos = track.get_download_info(get_direct_links=True)
-        direct_url = next((getattr(info, "direct_link", None) for info in infos if getattr(info, "direct_link", None)), None)
-        if not direct_url:
-            raise ValueError("Яндекс Музыка не предоставила ссылку на аудио")
-        url = direct_url
+        infos = track.get_download_info()
+        if not infos:
+            raise ValueError("Яндекс Музыка не предоставила варианты загрузки")
+        infos.sort(key=lambda info: getattr(info, "bitrate_in_kbps", 0) or 0, reverse=True)
+        url = infos[0].get_direct_link()
     elif candidate["kind"] == "jamendo":
         if not JAMENDO_CLIENT_ID: raise ValueError("Jamendo key missing")
         url = "https://api.jamendo.com/v3.0/tracks/file/?" + urllib.parse.urlencode({"client_id": JAMENDO_CLIENT_ID, "id": candidate["track_id"], "audioformat": "mp32", "action": "download"})
