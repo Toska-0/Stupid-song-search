@@ -183,3 +183,99 @@ def download_candidate(candidate, requested_title, yandex_token=None):
     if not filename.lower().endswith((".mp3", ".m4a")):
         filename += extension
     return data, filename, "Яндекс Музыка"
+
+
+def _track_to_candidate(track):
+    """Convert a Yandex Track or TrackShort into the bot's download candidate."""
+    if getattr(track, "track", None):
+        track = track.track
+    artists = getattr(track, "artists", None) or []
+    artist = ", ".join(
+        str(getattr(item, "name", "") or "")
+        for item in artists if getattr(item, "name", None)
+    )
+    title = str(getattr(track, "title", "") or "Без названия")
+    track_id = str(getattr(track, "id", "") or "")
+    albums = getattr(track, "albums", None) or []
+    cover_uri = str(getattr(albums[0], "cover_uri", "") or "") if albums else ""
+    cover_url = cover_uri.replace("%%", "400x400")
+    if cover_url and not cover_url.startswith(("https://", "http://")):
+        cover_url = "https://" + cover_url.lstrip("/")
+    if not track_id:
+        return None
+    return {
+        "artist": artist or "Неизвестный исполнитель",
+        "title": title,
+        "source": "Яндекс Музыка",
+        "score": 1.0,
+        "track_id": track_id,
+        "kind": "yandex",
+        "preview": False,
+        "cover_url": cover_url,
+    }
+
+
+def resolve_yandex_url(url, yandex_token):
+    """
+    Resolve a Yandex Music track or playlist URL.
+    Returns (kind, data, error), where kind is 'track' or 'playlist'.
+    """
+    if not yandex_token:
+        return None, None, "Сначала добавьте личный токен Яндекс Музыки."
+    from urllib.parse import urlparse
+    from yandex_music import Client
+
+    parsed = urlparse(url.strip())
+    host = (parsed.hostname or "").lower()
+    if not (host == "music.yandex.ru" or host.endswith(".music.yandex.ru")
+            or host == "music.yandex.com" or host.endswith(".music.yandex.com")
+            or host == "music.yandex.by" or host.endswith(".music.yandex.by")
+            or host == "music.yandex.kz" or host.endswith(".music.yandex.kz")):
+        return None, None, "Поддерживаются только ссылки Яндекс Музыки."
+
+    client = Client(yandex_token).init()
+    path = parsed.path
+
+    track_match = re.search(r"/(?:album/\d+/)?track/(\d+)", path)
+    if track_match:
+        track_id = track_match.group(1)
+        tracks = client.tracks([track_id])
+        if not tracks:
+            return None, None, "Не удалось получить этот трек из Яндекс Музыки."
+        candidate = _track_to_candidate(tracks[0])
+        if not candidate:
+            return None, None, "В ссылке не найден идентификатор трека."
+        return "track", candidate, None
+
+    uuid_match = re.search(r"/playlists/([0-9a-fA-F-]{16,})", path)
+    if uuid_match:
+        playlist = client.playlist(uuid_match.group(1))
+    else:
+        playlist_match = re.search(r"/users/([^/]+)/playlists/(\d+)", path)
+        if not playlist_match:
+            return None, None, "Не удалось распознать ссылку. Нужна ссылка на трек или плейлист Яндекс Музыки."
+        owner, kind = playlist_match.groups()
+        if owner.isdigit():
+            owner_id = owner
+        else:
+            search_result = client.users_search(owner)
+            users = getattr(getattr(search_result, "users", None), "results", None) or []
+            if not users:
+                return None, None, "Не удалось определить владельца плейлиста."
+            owner_id = str(getattr(users[0], "uid", None) or getattr(users[0], "id", ""))
+        playlist = client.users_playlists(kind, owner_id)
+
+    if not playlist:
+        return None, None, "Не удалось загрузить плейлист. Проверьте, что он публичный и доступен."
+    tracks = getattr(playlist, "tracks", None)
+    if tracks is None and hasattr(playlist, "fetch_tracks"):
+        tracks = playlist.fetch_tracks()
+    candidates = []
+    for short in (tracks or [])[:300]:
+        candidate = _track_to_candidate(short)
+        if candidate:
+            candidates.append(candidate)
+    if not candidates:
+        return None, None, "В плейлисте не удалось найти доступные треки."
+    title = str(getattr(playlist, "title", "") or "Плейлист Яндекс Музыки")
+    return "playlist", {"title": title, "tracks": candidates}, None
