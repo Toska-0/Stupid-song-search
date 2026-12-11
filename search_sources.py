@@ -227,10 +227,7 @@ def resolve_yandex_url(url, yandex_token):
 
     parsed = urlparse(url.strip())
     host = (parsed.hostname or "").lower()
-    if not (host == "music.yandex.ru" or host.endswith(".music.yandex.ru")
-            or host == "music.yandex.com" or host.endswith(".music.yandex.com")
-            or host == "music.yandex.by" or host.endswith(".music.yandex.by")
-            or host == "music.yandex.kz" or host.endswith(".music.yandex.kz")):
+    if not host.startswith("music.yandex."):
         return None, None, "Поддерживаются только ссылки Яндекс Музыки."
 
     client = Client(yandex_token).init()
@@ -247,23 +244,26 @@ def resolve_yandex_url(url, yandex_token):
             return None, None, "В ссылке не найден идентификатор трека."
         return "track", candidate, None
 
-    uuid_match = re.search(r"/playlists/([0-9a-fA-F-]{16,})", path)
+    uuid_match = re.search(r"/playlists/((?:lk|pl|ch)\.[0-9a-fA-F-]{16,}|[0-9a-fA-F-]{16,})", path)
     if uuid_match:
         playlist = client.playlist(uuid_match.group(1))
     else:
-        playlist_match = re.search(r"/users/([^/]+)/playlists/(\d+)", path)
+        playlist_match = re.search(r"/users/([^/]+)/playlists/([^/]+)", path)
         if not playlist_match:
             return None, None, "Не удалось распознать ссылку. Нужна ссылка на трек или плейлист Яндекс Музыки."
         owner, kind = playlist_match.groups()
-        if owner.isdigit():
-            owner_id = owner
+        if re.match(r"^(?:lk|pl|ch)\.[0-9a-fA-F-]{16,}$", kind):
+            playlist = client.playlist(kind)
         else:
-            search_result = client.users_search(owner)
-            users = getattr(getattr(search_result, "users", None), "results", None) or []
-            if not users:
-                return None, None, "Не удалось определить владельца плейлиста."
-            owner_id = str(getattr(users[0], "uid", None) or getattr(users[0], "id", ""))
-        playlist = client.users_playlists(kind, owner_id)
+            if owner.isdigit():
+                owner_id = owner
+            else:
+                search_result = client.users_search(owner)
+                users = getattr(getattr(search_result, "users", None), "results", None) or []
+                if not users:
+                    return None, None, "Не удалось определить владельца плейлиста."
+                owner_id = str(getattr(users[0], "uid", None) or getattr(users[0], "id", ""))
+            playlist = client.users_playlists(kind, owner_id)
 
     if not playlist:
         return None, None, "Не удалось загрузить плейлист. Проверьте, что он публичный и доступен."
