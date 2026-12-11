@@ -263,7 +263,9 @@ async def receive_track_list(message: Message):
         await message.answer("✅ Личный токен Яндекс Музыки сохранён. Теперь поиск будет использовать его автоматически.")
         return
     supplied_text = (message.text or "").strip()
-    if re.search(r"https?://", supplied_text, re.IGNORECASE):
+    url_match = re.search(r"https?://[^\\s<>]+", supplied_text, re.IGNORECASE)
+    if url_match:
+        supplied_url = url_match.group(0).rstrip(".,!?)»")
         if not get_yandex_token(user_id):
             await message.answer(
                 "⚠️ <b>Сначала добавьте токен Яндекс Музыки.</b>",
@@ -272,7 +274,7 @@ async def receive_track_list(message: Message):
         status = await message.answer("🔗 <b>ОБРАБАТЫВАЮ ССЫЛКУ ЯНДЕКС МУЗЫКИ…</b>", parse_mode=ParseMode.HTML)
         try:
             link_kind, link_data, link_error = await asyncio.to_thread(
-                resolve_yandex_url, supplied_text, get_yandex_token(user_id))
+                resolve_yandex_url, supplied_url, get_yandex_token(user_id))
         except Exception:
             log.exception("Yandex URL resolve failed")
             link_kind, link_data, link_error = None, None, "Не удалось обработать ссылку. Проверьте её и попробуйте ещё раз."
