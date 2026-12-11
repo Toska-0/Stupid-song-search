@@ -67,7 +67,7 @@ def search_deezer(artist, title):
             ok, score = candidate_ok(artist, title, fa, ft, False)
             if ok:
                 seen.add(preview)
-                found.append({"artist": fa, "title": ft, "source": "Deezer · превью 30с", "score": score + 0.02, "url": preview, "kind": "url", "preview": True})
+                found.append({"artist": fa, "title": ft, "source": "Deezer · превью 30с", "score": score + 0.02, "url": preview, "kind": "url", "preview": True, "cover_url": str(((tr.get("album") or {}).get("cover_xl") or (tr.get("album") or {}).get("cover_big") or "")).strip()})
         if found: break
     return found, None if found else "Нет совпадения в Deezer"
 
@@ -86,7 +86,7 @@ def search_itunes(artist, title):
             ok, score = candidate_ok(artist, title, fa, ft, False)
             if ok:
                 seen.add(preview)
-                found.append({"artist": fa, "title": ft, "source": "iTunes · превью 30с", "score": score, "url": preview, "kind": "url", "preview": True})
+                found.append({"artist": fa, "title": ft, "source": "iTunes · превью 30с", "score": score, "url": preview, "kind": "url", "preview": True, "cover_url": str(tr.get("artworkUrl600") or tr.get("artworkUrl100") or "").replace("100x100bb", "600x600bb")})
         if found: break
     return found, None if found else "Нет совпадения в iTunes"
 
@@ -108,7 +108,7 @@ def search_freetouse(artist, title):
             ok, score = candidate_ok(artist, title, fa, ft, True)
             if ok:
                 seen.add(mp3)
-                found.append({"artist": fa, "title": ft, "source": "Free To Use", "score": score + 0.05, "url": mp3, "kind": "url", "preview": False})
+                found.append({"artist": fa, "title": ft, "source": "Free To Use", "score": score + 0.05, "url": mp3, "kind": "url", "preview": False, "cover_url": str(tr.get("cover_url") or tr.get("image") or tr.get("artwork") or tr.get("thumbnail") or "")})
         if found: break
     return found, None if found else "Совпадение не найдено"
 
@@ -127,7 +127,7 @@ def search_jamendo(artist, title):
             ok, score = candidate_ok(artist, title, fa, ft, True)
             if ok and tr.get("audiodownload_allowed") is True:
                 seen.add(tid)
-                found.append({"artist": fa, "title": ft, "source": "Jamendo", "score": score + 0.04, "track_id": tid, "kind": "jamendo", "preview": False})
+                found.append({"artist": fa, "title": ft, "source": "Jamendo", "score": score + 0.04, "track_id": tid, "kind": "jamendo", "preview": False, "cover_url": str(tr.get("image") or "")})
         if found: break
     return found, None if found else "Нет точного совпадения"
 
@@ -152,7 +152,7 @@ def search_yandex(artist, title, token):
         ok, score = candidate_ok(artist, title, fa, ft, False)
         if ok:
             found.append({"artist": fa, "title": ft, "source": "Яндекс Музыка", "score": score + 0.06,
-                          "track_id": track_id, "kind": "yandex", "preview": False})
+                          "track_id": track_id, "kind": "yandex", "preview": False, "cover_url": str(getattr(getattr(track, "albums", [None])[0], "cover_uri", "") or "").replace("%%", "400x400")})
     return found, None if found else "Нет совпадения в Яндекс Музыке"
 
 def search_archive(artist, title):
@@ -206,7 +206,7 @@ def search_custom_source(source, artist, title):
         if audio.startswith("http://"): audio = "https://" + audio[7:]
         ok, score = candidate_ok(artist, title, fa, ft, False)
         if ok and audio.startswith("https://"):
-            found.append({"artist": fa, "title": ft, "source": source["name"], "score": score, "url": audio, "kind": "url", "preview": True})
+            found.append({"artist": fa, "title": ft, "source": source["name"], "score": score, "url": audio, "kind": "url", "preview": True, "cover_url": str(rec.get("cover_url") or rec.get("image") or rec.get("artwork") or rec.get("thumbnail") or "")})
     return found, None if found else "Нет точного совпадения"
 
 SEARCHERS = {"deezer": search_deezer, "itunes": search_itunes, "freetouse": search_freetouse, "jamendo": search_jamendo, "archive": search_archive}
@@ -242,6 +242,36 @@ def find_candidates(artist, title, user_id, user_settings_fn, yandex_token=None)
     if yandex_error: return [], yandex_error
     if any("временно недоступен" in x for x in reasons): return [], "Источники недоступны"
     return [], "Точное совпадение не найдено"
+
+
+def download_cover(candidate):
+    """Fetch and normalize album artwork for Telegram's audio thumbnail."""
+    cover_url = str(candidate.get("cover_url") or "").strip()
+    if not cover_url.startswith("https://"):
+        return None
+    try:
+        from PIL import Image
+        from io import BytesIO
+        req = urllib.request.Request(cover_url, headers={"User-Agent": "ToskaTrackListBot/5.0"})
+        with urllib.request.urlopen(req, timeout=12) as response:
+            raw = response.read(5 * 1024 * 1024 + 1)
+        if not raw or len(raw) > 5 * 1024 * 1024:
+            return None
+        image = Image.open(BytesIO(raw)).convert("RGB")
+        image.thumbnail((320, 320), Image.Resampling.LANCZOS)
+        output = BytesIO()
+        quality = 88
+        while quality >= 45:
+            output.seek(0)
+            output.truncate(0)
+            image.save(output, format="JPEG", quality=quality, optimize=True)
+            if output.tell() < 190 * 1024:
+                return output.getvalue()
+            quality -= 8
+        return None
+    except Exception as exc:
+        log.info("Album artwork unavailable (%s)", type(exc).__name__)
+        return None
 
 def download_candidate(candidate, requested_title, yandex_token=None):
     if candidate["kind"] == "yandex":
