@@ -227,7 +227,7 @@ def resolve_yandex_url(url, yandex_token):
 
     parsed = urlparse(url.strip())
     host = (parsed.hostname or "").lower()
-    if not re.fullmatch(r"music\\.yandex\\.(?:[a-z]{2,3}|com\\.[a-z]{2})", host):
+    if not re.fullmatch(r"music\.yandex\.(?:[a-z]{2,3}|com\.[a-z]{2})", host):
         return None, None, "Поддерживаются только ссылки Яндекс Музыки."
 
     client = Client(yandex_token).init()
