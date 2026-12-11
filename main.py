@@ -5,6 +5,7 @@ import logging
 import os
 import re
 import secrets
+import sqlite3
 import urllib.parse
 
 from aiogram import Bot, Dispatcher, F
@@ -33,8 +34,33 @@ bot = Bot(BOT_TOKEN)
 dp = Dispatcher()
 PENDING: dict[tuple[int, int], dict] = {}
 USER_SETTINGS: dict[int, dict] = {}
+ADD_YANDEX_TOKEN_WAIT: set[int] = set()
+TOKEN_DB_PATH = os.getenv('TOKEN_DB_PATH', 'user_tokens.sqlite3')
 ADD_SOURCE_WAIT: set[int] = set()
 PAGE_SIZE = 8
+
+def init_token_db():
+    with sqlite3.connect(TOKEN_DB_PATH) as db:
+        db.execute("CREATE TABLE IF NOT EXISTS user_tokens (user_id INTEGER PRIMARY KEY, yandex_token TEXT NOT NULL, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)")
+    try:
+        os.chmod(TOKEN_DB_PATH, 0o600)
+    except OSError:
+        pass
+
+def get_yandex_token(user_id: int) -> str | None:
+    with sqlite3.connect(TOKEN_DB_PATH) as db:
+        row = db.execute("SELECT yandex_token FROM user_tokens WHERE user_id = ?", (user_id,)).fetchone()
+    return row[0] if row else None
+
+def save_yandex_token(user_id: int, token: str):
+    with sqlite3.connect(TOKEN_DB_PATH) as db:
+        db.execute("INSERT INTO user_tokens(user_id, yandex_token, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP) ON CONFLICT(user_id) DO UPDATE SET yandex_token=excluded.yandex_token, updated_at=CURRENT_TIMESTAMP", (user_id, token))
+
+def delete_yandex_token(user_id: int):
+    with sqlite3.connect(TOKEN_DB_PATH) as db:
+        db.execute("DELETE FROM user_tokens WHERE user_id = ?", (user_id,))
+
+init_token_db()
 
 BUILTIN_SOURCES = {
     "deezer": ("Deezer (превью 30с)", True),
@@ -59,6 +85,8 @@ def settings_keyboard(user_id: int) -> InlineKeyboardMarkup:
     for key, (label, _) in BUILTIN_SOURCES.items():
         mark = "🟢" if settings.get(key, True) else "⚪"
         rows.append([InlineKeyboardButton(text=f"{mark} {label}", callback_data=f"src:{key}")])
+    token_status = "🟢 подключён" if get_yandex_token(user_id) else "⚪ не добавлен"
+    rows.append([InlineKeyboardButton(text=f"🎵 Яндекс Музыка: {token_status}", callback_data="ym:menu")])
     rows.append([InlineKeyboardButton(text="➕ Добавить свой источник", callback_data="src:add")])
     for i, src in enumerate(CUSTOM_SOURCES.get(user_id, [])):
         mark = "🟢" if src.get("enabled", True) else "⚪"
@@ -78,6 +106,7 @@ def settings_text(user_id: int) -> str:
         f"Встроенные: <b>{enabled}/{len(BUILTIN_SOURCES)}</b> · Свои: <b>{custom}/5</b>\n\n"
         "<b>Deezer / iTunes</b> — превью 30с, находят почти всё.\n"
         "<b>Free To Use / Jamendo / Archive</b> — полные треки.\n\n"
+        f"<b>Яндекс Музыка:</b> {'подключена' if get_yandex_token(user_id) else 'не подключена'} — личный токен расширяет поиск.\\n\\n"
         "<i>Нажми на источник, чтобы вкл/выкл.</i>"
     )
 
@@ -220,10 +249,57 @@ async def source_settings_callback(callback: CallbackQuery):
 async def help_command(message: Message):
     await start(message)
 
+@dp.callback_query(F.data.startswith("ym:"))
+async def yandex_token_callback(callback: CallbackQuery):
+    user_id = callback.from_user.id
+    action = callback.data.split(":", 1)[1]
+    if callback.message.chat.type != "private":
+        await callback.answer("Управление токеном доступно только в личном чате с ботом.", show_alert=True)
+        return
+    if action == "menu":
+        connected = bool(get_yandex_token(user_id))
+        rows = [[InlineKeyboardButton(text="🔁 Заменить токен" if connected else "➕ Добавить токен", callback_data="ym:add")]]
+        if connected:
+            rows.append([InlineKeyboardButton(text="🗑 Удалить токен", callback_data="ym:remove")])
+        await callback.message.answer(
+            "🎵 <b>ЯНДЕКС МУЗЫКА</b>\\n━━━━━━━━━━━━━━━━━━\\n"
+            + ("🟢 Личный токен сохранён. Он используется только для вашего поиска." if connected else "⚪ Токен не добавлен. Добавьте OAuth-токен Яндекс Музыки.")
+            + "\\n\\n<i>Токен не будет отображаться в сообщениях бота.</i>",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=rows), parse_mode=ParseMode.HTML)
+        await callback.answer()
+    elif action == "add":
+        ADD_YANDEX_TOKEN_WAIT.add(user_id)
+        await callback.message.answer(
+            "🔐 <b>ОТПРАВЬТЕ ТОКЕН</b>\\nПришлите OAuth-токен следующим сообщением в этот личный чат. Сообщение с токеном будет удалено.",
+            parse_mode=ParseMode.HTML)
+        await callback.answer("Ожидаю токен")
+    elif action == "remove":
+        delete_yandex_token(user_id)
+        ADD_YANDEX_TOKEN_WAIT.discard(user_id)
+        await callback.message.answer("🗑 Личный токен Яндекс Музыки удалён.")
+        await callback.answer("Удалено")
+
 
 @dp.message(F.text)
 async def receive_track_list(message: Message):
     user_id = message.from_user.id
+    if user_id in ADD_YANDEX_TOKEN_WAIT:
+        ADD_YANDEX_TOKEN_WAIT.discard(user_id)
+        supplied = (message.text or "").strip()
+        try:
+            await message.delete()
+        except Exception:
+            pass
+        if message.chat.type != "private":
+            await message.answer("⚠️ Отправьте токен только в личном чате с ботом.")
+            return
+        if len(supplied) < 20 or len(supplied) > 4096 or any(ch.isspace() for ch in supplied):
+            await message.answer("⚠️ Похоже, это не OAuth-токен. Нажмите «Добавить токен» и попробуйте ещё раз.")
+            return
+        save_yandex_token(user_id, supplied)
+        supplied = ""
+        await message.answer("✅ Личный токен Яндекс Музыки сохранён. Теперь поиск будет использовать его автоматически.")
+        return
     if user_id in ADD_SOURCE_WAIT:
         ADD_SOURCE_WAIT.discard(user_id)
         parts = (message.text or "").split("|", 1)
@@ -258,7 +334,7 @@ async def receive_track_list(message: Message):
         parse_mode=ParseMode.HTML)
     found_items, missing = [], []
     for index, (artist, title) in enumerate(tracks):
-        candidates, reason = await asyncio.to_thread(find_candidates, artist, title, user_id, user_settings)
+        candidates, reason = await asyncio.to_thread(find_candidates, artist, title, user_id, user_settings, get_yandex_token(user_id))
         if candidates:
             found_items.append({"index": index, "requested_artist": artist, "requested_title": title,
                                 "candidate": candidates[0], "alternatives": candidates[1:]})
@@ -345,7 +421,7 @@ async def selection_callback(callback: CallbackQuery):
             for item in chosen:
                 try:
                     data, filename, source = await asyncio.to_thread(
-                        download_candidate, item["candidate"], item["requested_title"])
+                        download_candidate, item["candidate"], item["requested_title"], get_yandex_token(callback.from_user.id))
                     await bot.send_audio(
                         chat_id=callback.message.chat.id,
                         audio=BufferedInputFile(data, filename=filename),
