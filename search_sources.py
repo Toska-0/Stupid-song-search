@@ -89,6 +89,7 @@ def find_candidates(artist, title, user_id=None, user_settings_fn=None, yandex_t
             "source": "Яндекс Музыка",
             "score": score,
             "track_id": track_id,
+            "album_id": str(getattr(albums[0], "id", "") or "") if albums else "",
             "kind": "yandex",
             "preview": False,
             "cover_url": cover_url,
@@ -141,7 +142,9 @@ def download_candidate(candidate, requested_title, yandex_token=None):
 
     from yandex_music import Client
     client = Client(yandex_token).init()
-    tracks = client.tracks([candidate["track_id"]])
+    album_id = str(candidate.get("album_id") or "")
+    lookup_id = f"{candidate['track_id']}:{album_id}" if album_id else candidate["track_id"]
+    tracks = client.tracks([lookup_id])
     if not tracks:
         raise ValueError("Трек не найден в Яндекс Музыке")
     track = tracks[0]
@@ -209,6 +212,7 @@ def _track_to_candidate(track):
         "source": "Яндекс Музыка",
         "score": 1.0,
         "track_id": track_id,
+        "album_id": str(getattr(albums[0], "id", "") or getattr(track, "album_id", "") or "") if albums else str(getattr(track, "album_id", "") or ""),
         "kind": "yandex",
         "preview": False,
         "cover_url": cover_url,
