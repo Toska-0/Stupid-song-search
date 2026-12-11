@@ -151,8 +151,13 @@ def search_yandex(artist, title, token):
             continue
         ok, score = candidate_ok(artist, title, fa, ft, False)
         if ok:
+            albums = getattr(track, "albums", None) or []
+            cover_uri = str(getattr(albums[0], "cover_uri", "") or "") if albums else ""
+            cover_url = cover_uri.replace("%%", "400x400")
+            if cover_url and not cover_url.startswith(("https://", "http://")):
+                cover_url = "https://" + cover_url.lstrip("/")
             found.append({"artist": fa, "title": ft, "source": "Яндекс Музыка", "score": score + 0.06,
-                          "track_id": track_id, "kind": "yandex", "preview": False, "cover_url": str(getattr(getattr(track, "albums", [None])[0], "cover_uri", "") or "").replace("%%", "400x400")})
+                          "track_id": track_id, "kind": "yandex", "preview": False, "cover_url": cover_url})
     return found, None if found else "Нет совпадения в Яндекс Музыке"
 
 def search_archive(artist, title):
@@ -247,6 +252,10 @@ def find_candidates(artist, title, user_id, user_settings_fn, yandex_token=None)
 def download_cover(candidate):
     """Fetch and normalize album artwork for Telegram's audio thumbnail."""
     cover_url = str(candidate.get("cover_url") or "").strip()
+    if cover_url.startswith("//"):
+        cover_url = "https:" + cover_url
+    elif cover_url and not cover_url.startswith(("https://", "http://")):
+        cover_url = "https://" + cover_url.lstrip("/")
     if not cover_url.startswith("https://"):
         return None
     try:
