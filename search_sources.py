@@ -258,7 +258,7 @@ def resolve_yandex_url(url, yandex_token):
             if owner.isdigit():
                 owner_id = owner
             else:
-                search_result = client.users_search(owner)
+                search_result = client.search(owner, type_="user")
                 users = getattr(getattr(search_result, "users", None), "results", None) or []
                 if not users:
                     return None, None, "Не удалось определить владельца плейлиста."
