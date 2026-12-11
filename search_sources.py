@@ -10,8 +10,8 @@ MAX_AUDIO_SIZE = 48 * 1024 * 1024
 
 def normalize(value: str) -> str:
     value = (value or "").lower().replace("&", " and ")
-    value = re.sub(r"\\(.*?\\)|\\[.*?\\]", " ", value)
-    value = re.sub(r"[^\\w]+", " ", value, flags=re.UNICODE)
+    value = re.sub(r"\(.*?\)|\[.*?\]", " ", value)
+    value = re.sub(r"[^\w]+", " ", value, flags=re.UNICODE)
     return " ".join(value.split())
 
 
