@@ -7,7 +7,6 @@ import os
 import re
 import secrets
 import sqlite3
-import urllib.parse
 
 from aiogram import Bot, Dispatcher, F
 from aiogram.enums import ParseMode
@@ -18,7 +17,7 @@ from cryptography.fernet import Fernet, InvalidToken
 from aiogram.webhook.aiohttp_server import SimpleRequestHandler
 
 from search_sources import (
-    CUSTOM_SOURCES, find_candidates, download_candidate, download_cover,
+    find_candidates, download_candidate, download_cover,
 )
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
@@ -35,11 +34,9 @@ if not BOT_TOKEN:
 bot = Bot(BOT_TOKEN)
 dp = Dispatcher()
 PENDING: dict[tuple[int, int], dict] = {}
-USER_SETTINGS: dict[int, dict] = {}
 ADD_YANDEX_TOKEN_WAIT: set[int] = set()
 TOKEN_DB_PATH = os.getenv('TOKEN_DB_PATH', 'user_tokens.sqlite3')
 TOKEN_CIPHER = Fernet(base64.urlsafe_b64encode(hashlib.pbkdf2_hmac('sha256', BOT_TOKEN.encode('utf-8'), b'toska-yandex-token-v1', 200000, dklen=32)))
-ADD_SOURCE_WAIT: set[int] = set()
 PAGE_SIZE = 8
 
 def init_token_db():
@@ -71,53 +68,27 @@ def delete_yandex_token(user_id: int):
 
 init_token_db()
 
-BUILTIN_SOURCES = {
-    "deezer": ("Deezer (превью 30с)", True),
-    "itunes": ("iTunes (превью 30с)", True),
-    "freetouse": ("Free To Use", True),
-    "jamendo": ("Jamendo", True),
-    "archive": ("Internet Archive", False),
-}
+YANDEX_OAUTH_URL = "https://oauth.yandex.ru/authorize?response_type=token&client_id=23cabbbdc6cd418abb4b39c32c41195d"
 
-
-def user_settings(user_id: int) -> dict:
-    defaults = {k: v[1] for k, v in BUILTIN_SOURCES.items()}
-    s = USER_SETTINGS.setdefault(user_id, defaults.copy())
-    for k, d in defaults.items():
-        s.setdefault(k, d)
-    return s
-
-
-def settings_keyboard(user_id: int) -> InlineKeyboardMarkup:
-    settings = user_settings(user_id)
-    rows = []
-    for key, (label, _) in BUILTIN_SOURCES.items():
-        mark = "🟢" if settings.get(key, True) else "⚪"
-        rows.append([InlineKeyboardButton(text=f"{mark} {label}", callback_data=f"src:{key}")])
-    token_status = "🟢 подключён" if get_yandex_token(user_id) else "⚪ не добавлен"
-    rows.append([InlineKeyboardButton(text=f"🎵 Яндекс Музыка: {token_status}", callback_data="ym:menu")])
-    rows.append([InlineKeyboardButton(text="➕ Добавить свой источник", callback_data="src:add")])
-    for i, src in enumerate(CUSTOM_SOURCES.get(user_id, [])):
-        mark = "🟢" if src.get("enabled", True) else "⚪"
-        rows.append([
-            InlineKeyboardButton(text=f"{mark} {src['name'][:24]}", callback_data=f"src:custom:{i}"),
-            InlineKeyboardButton(text="🗑", callback_data=f"src:del:{i}"),
-        ])
+def token_keyboard(user_id: int) -> InlineKeyboardMarkup:
+    connected = bool(get_yandex_token(user_id))
+    rows = [[InlineKeyboardButton(text="🔁 Заменить токен" if connected else "➕ Добавить токен", callback_data="ym:add")]]
+    if connected:
+        rows.append([InlineKeyboardButton(text="🗑 Удалить токен", callback_data="ym:remove")])
+    rows.append([InlineKeyboardButton(text="📖 Где взять токен", callback_data="ym:guide")])
+    rows.append([InlineKeyboardButton(text="🔑 Открыть Яндекс OAuth", url=YANDEX_OAUTH_URL)])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def settings_text(user_id: int) -> str:
-    settings = user_settings(user_id)
-    enabled = sum(1 for k in BUILTIN_SOURCES if settings.get(k, True))
-    custom = len(CUSTOM_SOURCES.get(user_id, []))
+    connected = bool(get_yandex_token(user_id))
     return (
-        "⚙️ <b>НАСТРОЙКИ ПОИСКА</b>\n━━━━━━━━━━━━━━━━━━\n"
-        f"Встроенные: <b>{enabled}/{len(BUILTIN_SOURCES)}</b> · Свои: <b>{custom}/5</b>\n\n"
-        "<b>Deezer / iTunes</b> — превью 30с, находят почти всё.\n"
-        "<b>Free To Use / Jamendo / Archive</b> — полные треки.\n\n"
-        f"<b>Яндекс Музыка:</b> {'подключена' if get_yandex_token(user_id) else 'не подключена'} — личный токен расширяет поиск.\n\n"
-        "<i>Нажми на источник, чтобы вкл/выкл.</i>"
+        "⚙️ <b>НАСТРОЙКИ</b>\n━━━━━━━━━━━━━━━━━━\n"
+        f"🎵 Яндекс Музыка: <b>{'🟢 подключена' if connected else '⚪ не подключена'}</b>\n\n"
+        + ("Токен сохранён. Поиск выполняется только через Яндекс Музыку."
+           if connected else "Чтобы искать и скачивать треки, сначала добавьте личный OAuth-токен Яндекс Музыки.")
     )
+
 
 
 def parse_track_list(text: str) -> list[tuple[str, str]]:
@@ -187,71 +158,25 @@ async def update_selection_message(callback: CallbackQuery, state: dict):
 
 @dp.message(CommandStart())
 async def start(message: Message):
-    await message.answer(
+    user_id = message.from_user.id
+    connected = bool(get_yandex_token(user_id))
+    intro = (
         "🎵 <b>МУЗЫКАЛЬНЫЙ ПОИСК</b>\n━━━━━━━━━━━━━━━━━━\n"
-        "Пришли список композиций — найду доступные треки.\n\n"
+        "Пришли список композиций — бот найдёт и скачает доступные треки из Яндекс Музыки.\n\n"
         "<b>Формат:</b>\n<blockquote><code>Исполнитель — Название</code></blockquote>\n"
-        "<b>Лимит:</b> до 300.\n\n"
-        "По умолчанию: <b>Deezer</b> + <b>iTunes</b> (превью 30с) — находят почти всё.\n"
-        "Полные MP3: Free To Use / Jamendo / Archive.\n\n"
-        "⚙️ /settings · ℹ️ /help",
-        parse_mode=ParseMode.HTML)
+        "<b>Лимит:</b> до 300 композиций.\n\n"
+        + ("🟢 Токен Яндекс Музыки подключён — можно начинать поиск."
+           if connected else
+           "⚠️ <b>Перед поиском необходимо добавить личный токен Яндекс Музыки.</b> Без токена бот не сможет искать и скачивать треки.\nНажми «Где взять токен», чтобы открыть инструкцию.")
+        + "\n\n⚙️ /settings · ℹ️ /help"
+    )
+    await message.answer(intro, reply_markup=token_keyboard(user_id), parse_mode=ParseMode.HTML)
 
 
 @dp.message(Command("settings"))
 async def settings_command(message: Message):
     await message.answer(settings_text(message.from_user.id),
-                         reply_markup=settings_keyboard(message.from_user.id), parse_mode=ParseMode.HTML)
-
-
-@dp.callback_query(F.data.startswith("src:"))
-async def source_settings_callback(callback: CallbackQuery):
-    user_id = callback.from_user.id
-    data = callback.data.split(":")
-    if len(data) == 2 and data[1] in BUILTIN_SOURCES:
-        s = user_settings(user_id)
-        s[data[1]] = not s.get(data[1], True)
-        await callback.message.edit_text(settings_text(user_id), reply_markup=settings_keyboard(user_id),
-                                         parse_mode=ParseMode.HTML)
-        await callback.answer("Сохранено")
-        return
-    if len(data) == 2 and data[1] == "add":
-        ADD_SOURCE_WAIT.add(user_id)
-        await callback.answer()
-        await callback.message.answer(
-            "➕ <b>ДОБАВЛЕНИЕ ИСТОЧНИКА</b>\n━━━━━━━━━━━━━━━━━━\n"
-            "Отправь одной строкой:\n"
-            "<blockquote><code>Название | https://example.com/search?q={query}</code></blockquote>"
-            "Параметры: <code>{query}</code>, <code>{artist}</code>, <code>{title}</code>.\n"
-            "Ответ API: JSON с <code>results</code>/<code>data</code>/<code>tracks</code>, "
-            "поля <code>artist</code>, <code>title</code>, <code>url</code> (https).",
-            parse_mode=ParseMode.HTML)
-        return
-    if len(data) == 3 and data[1] == "custom":
-        try:
-            i = int(data[2])
-            sources = CUSTOM_SOURCES.get(user_id, [])
-            if 0 <= i < len(sources):
-                sources[i]["enabled"] = not sources[i].get("enabled", True)
-                await callback.message.edit_text(settings_text(user_id), reply_markup=settings_keyboard(user_id),
-                                                 parse_mode=ParseMode.HTML)
-                await callback.answer("Сохранено")
-                return
-        except (ValueError, IndexError):
-            pass
-    if len(data) == 3 and data[1] == "del":
-        try:
-            i = int(data[2])
-            sources = CUSTOM_SOURCES.get(user_id, [])
-            if 0 <= i < len(sources):
-                removed = sources.pop(i)
-                await callback.message.edit_text(settings_text(user_id), reply_markup=settings_keyboard(user_id),
-                                                 parse_mode=ParseMode.HTML)
-                await callback.answer(f"Удалён: {removed['name'][:40]}")
-                return
-        except (ValueError, IndexError):
-            pass
-    await callback.answer("Неизвестная настройка", show_alert=True)
+                         reply_markup=token_keyboard(message.from_user.id), parse_mode=ParseMode.HTML)
 
 
 @dp.message(Command("help"))
@@ -265,27 +190,30 @@ async def yandex_token_callback(callback: CallbackQuery):
     if callback.message.chat.type != "private":
         await callback.answer("Управление токеном доступно только в личном чате с ботом.", show_alert=True)
         return
-    if action == "menu":
-        connected = bool(get_yandex_token(user_id))
-        rows = [[InlineKeyboardButton(text="🔁 Заменить токен" if connected else "➕ Добавить токен", callback_data="ym:add")]]
-        if connected:
-            rows.append([InlineKeyboardButton(text="🗑 Удалить токен", callback_data="ym:remove")])
-        await callback.message.answer(
-            "🎵 <b>ЯНДЕКС МУЗЫКА</b>\n━━━━━━━━━━━━━━━━━━\n"
-            + ("🟢 Личный токен сохранён. Он используется только для вашего поиска." if connected else "⚪ Токен не добавлен. Добавьте OAuth-токен Яндекс Музыки.")
-            + "\n\n<i>Токен не будет отображаться в сообщениях бота.</i>",
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=rows), parse_mode=ParseMode.HTML)
+    if action in ("menu", "guide"):
+        guide = (
+            "📖 <b>КАК ПОЛУЧИТЬ ТОКЕН ЯНДЕКС МУЗЫКИ</b>\n━━━━━━━━━━━━━━━━━━\n"
+            "1. Войдите в нужный аккаунт Яндекса в мобильном браузере.\n"
+            "2. Перейдите по ссылке:\n"
+            f'<a href="{YANDEX_OAUTH_URL}">Открыть Яндекс OAuth</a>\n'
+            "3. Скопируйте ссылку примерно через 3 секунды после открытия.\n"
+            "4. Ваш токен Яндекс Музыки — это строка после <code>access_token=</code> и до символа <code>&amp;</code> в скопированной ссылке.\n\n"
+            "⚠️ Не отправляйте эту ссылку или токен посторонним. Добавьте боту только сам токен."
+        )
+        await callback.message.answer(guide, reply_markup=token_keyboard(user_id),
+                                      parse_mode=ParseMode.HTML, disable_web_page_preview=True)
         await callback.answer()
     elif action == "add":
         ADD_YANDEX_TOKEN_WAIT.add(user_id)
         await callback.message.answer(
-            "🔐 <b>ОТПРАВЬТЕ ТОКЕН</b>\nПришлите OAuth-токен следующим сообщением в этот личный чат. Сообщение с токеном будет удалено.",
+            "🔐 <b>ОТПРАВЬТЕ ТОКЕН</b>\nПришлите сам токен (строку после <code>access_token=</code>) следующим сообщением в личный чат. Если пришлёте OAuth-ссылку целиком, бот попробует извлечь токен автоматически. Сообщение с токеном будет удалено.",
             parse_mode=ParseMode.HTML)
         await callback.answer("Ожидаю токен")
     elif action == "remove":
         delete_yandex_token(user_id)
         ADD_YANDEX_TOKEN_WAIT.discard(user_id)
-        await callback.message.answer("🗑 Личный токен Яндекс Музыки удалён.")
+        await callback.message.answer("🗑 Личный токен Яндекс Музыки удалён.",
+                                      reply_markup=token_keyboard(user_id))
         await callback.answer("Удалено")
 
 
@@ -295,55 +223,39 @@ async def receive_track_list(message: Message):
     if user_id in ADD_YANDEX_TOKEN_WAIT:
         ADD_YANDEX_TOKEN_WAIT.discard(user_id)
         supplied = (message.text or "").strip()
+        if message.chat.type != "private":
+            await message.answer("⚠️ Отправьте токен только в личном чате с ботом.")
+            return
+        match = re.search(r"(?:[?#&])access_token=([^&\s]+)", supplied)
+        if match:
+            supplied = match.group(1)
         try:
             await message.delete()
         except Exception:
             pass
-        if message.chat.type != "private":
-            await message.answer("⚠️ Отправьте токен только в личном чате с ботом.")
-            return
         if len(supplied) < 20 or len(supplied) > 4096 or any(ch.isspace() for ch in supplied):
-            await message.answer("⚠️ Похоже, это не OAuth-токен. Нажмите «Добавить токен» и попробуйте ещё раз.")
+            await message.answer("⚠️ Не удалось распознать токен. Проверьте инструкцию и отправьте сам токен после access_token=.")
             return
         save_yandex_token(user_id, supplied)
         supplied = ""
         await message.answer("✅ Личный токен Яндекс Музыки сохранён. Теперь поиск будет использовать его автоматически.")
-        return
-    if user_id in ADD_SOURCE_WAIT:
-        ADD_SOURCE_WAIT.discard(user_id)
-        parts = (message.text or "").split("|", 1)
-        if len(parts) != 2 or not parts[0].strip() or not parts[1].strip():
-            await message.answer("⚠️ Формат: <code>Название | https://...{query}</code>", parse_mode=ParseMode.HTML)
-            return
-        name, url = parts[0].strip()[:50], parts[1].strip()
-        if not url.startswith("https://") or not urllib.parse.urlparse(url).hostname:
-            await message.answer("⚠️ Нужен корректный HTTPS-адрес.")
-            return
-        if not any(t in url for t in ("{query}", "{artist}", "{title}")):
-            await message.answer("⚠️ В URL нужен {query}, {artist} или {title}.", parse_mode=ParseMode.HTML)
-            return
-        sources = CUSTOM_SOURCES.setdefault(user_id, [])
-        if len(sources) >= 5:
-            await message.answer("⚠️ Максимум 5 своих источников.")
-            return
-        sources.append({"name": name, "url": url, "enabled": True})
-        await message.answer(
-            f"✅ Источник <b>{html.escape(name)}</b> добавлен.",
-            parse_mode=ParseMode.HTML, reply_markup=settings_keyboard(user_id))
-        return
-
-    tracks = parse_track_list(message.text or "")
+        return    tracks = parse_track_list(message.text or "")
     if not tracks:
         await message.answer(
             "⚠️ Формат каждой строки:\n<blockquote><code>Исполнитель — Название</code></blockquote>",
             parse_mode=ParseMode.HTML)
         return
+    if not get_yandex_token(user_id):
+        await message.answer(
+            "⚠️ <b>Сначала добавьте токен Яндекс Музыки.</b> Без него поиск недоступен.",
+            reply_markup=token_keyboard(user_id), parse_mode=ParseMode.HTML)
+        return
     status = await message.answer(
-        f"🔎 <b>ПОИСК</b>\nКомпозиций: <b>{len(tracks)}</b>\nDeezer, iTunes и др…",
+        f"🔎 <b>ПОИСК В ЯНДЕКС МУЗЫКЕ</b>\nКомпозиций: <b>{len(tracks)}</b>…",
         parse_mode=ParseMode.HTML)
     found_items, missing = [], []
     for index, (artist, title) in enumerate(tracks):
-        candidates, reason = await asyncio.to_thread(find_candidates, artist, title, user_id, user_settings, get_yandex_token(user_id))
+        candidates, reason = await asyncio.to_thread(find_candidates, artist, title, user_id, None, get_yandex_token(user_id))
         if candidates:
             found_items.append({"index": index, "requested_artist": artist, "requested_title": title,
                                 "candidate": candidates[0], "alternatives": candidates[1:]})
@@ -352,7 +264,7 @@ async def receive_track_list(message: Message):
         if (index + 1) % 5 == 0 or index + 1 == len(tracks):
             try:
                 await status.edit_text(
-                    f"🔎 <b>ПОИСК</b>\nПроверено: <b>{index + 1}/{len(tracks)}</b>\nНайдено: <b>{len(found_items)}</b>",
+                    f"🔎 <b>ПОИСК В ЯНДЕКС МУЗЫКЕ</b>\nПроверено: <b>{index + 1}/{len(tracks)}</b>\nНайдено: <b>{len(found_items)}</b>",
                     parse_mode=ParseMode.HTML)
             except Exception:
                 pass
