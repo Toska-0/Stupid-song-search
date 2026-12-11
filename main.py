@@ -18,7 +18,7 @@ from cryptography.fernet import Fernet, InvalidToken
 from aiogram.webhook.aiohttp_server import SimpleRequestHandler
 
 from search_sources import (
-    CUSTOM_SOURCES, find_candidates, download_candidate,
+    CUSTOM_SOURCES, find_candidates, download_candidate, download_cover,
 )
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
@@ -431,10 +431,27 @@ async def selection_callback(callback: CallbackQuery):
                 try:
                     data, filename, source = await asyncio.to_thread(
                         download_candidate, item["candidate"], item["requested_title"], get_yandex_token(callback.from_user.id))
-                    await bot.send_audio(
-                        chat_id=callback.message.chat.id,
-                        audio=BufferedInputFile(data, filename=filename),
-                        caption=f"{item['requested_artist']} — {item['requested_title']}\nИсточник: {source}"[:1024])
+                    candidate = item["candidate"]
+                    cover_data = await asyncio.to_thread(download_cover, candidate)
+                    performer = candidate.get("artist") or item["requested_artist"]
+                    track_title = candidate.get("title") or item["requested_title"]
+                    send_args = {
+                        "chat_id": callback.message.chat.id,
+                        "audio": BufferedInputFile(data, filename=filename),
+                        "title": track_title,
+                        "performer": performer,
+                        "caption": f"{performer} — {track_title}\nИсточник: {source}"[:1024],
+                    }
+                    if cover_data:
+                        send_args["thumbnail"] = BufferedInputFile(cover_data, filename="cover.jpg")
+                    try:
+                        await bot.send_audio(**send_args)
+                    except Exception:
+                        if not cover_data:
+                            raise
+                        log.warning("Audio thumbnail rejected by Telegram; retrying without cover")
+                        send_args.pop("thumbnail", None)
+                        await bot.send_audio(**send_args)
                     sent += 1
                 except Exception:
                     log.exception("Download failed")
